@@ -13,7 +13,7 @@
  * 5. 将部署后的 Web App URL 与 SYNC_TOKEN 填入网页设置面板即可。
  */
 
-const DEFAULT_MODEL = 'gemini-2.5-flash';
+const DEFAULT_MODEL = 'gemini-4-hydrogen';
 
 function getProp_(key, fallback = '') {
   return PropertiesService.getScriptProperties().getProperty(key) || fallback;

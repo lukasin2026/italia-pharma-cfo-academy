@@ -1,27 +1,30 @@
 import type { GeminiMessage, GeminiSettings } from '../types/finance';
 
+export const DEFAULT_GEMINI_MODEL = 'gemini-4-hydrogen';
+
 export const GEMINI_MODEL_OPTIONS = [
   {
-    id: 'gemini-2.5-flash',
-    label: 'Gemini 2.5 Flash（推荐 · 免费额度/极快且精准）',
+    id: 'gemini-4-hydrogen',
+    label: 'gemini-4-hydrogen（默认推荐）',
   },
   {
-    id: 'gemini-2.5-flash-lite',
-    label: 'Gemini 2.5 Flash-Lite（超轻量高速）',
+    id: 'gemini-3.8-flash',
+    label: 'gemini-3.8-flash（稳定主力）',
   },
   {
-    id: 'gemini-2.5-pro',
-    label: 'Gemini 2.5 Pro（深度复杂准则/税法推演）',
-  },
-  {
-    id: 'custom',
-    label: '自定义模型 ID (如 gemini-3-flash-preview / 2.5 等)',
+    id: 'gemini-3.5-flash-lite',
+    label: 'gemini-3.5-flash-lite（极速轻量备用）',
   },
 ];
 
 export function resolveModelId(settings: GeminiSettings): string {
-  const chosen = settings.model === 'custom' ? settings.customModel : settings.model;
-  return (chosen || 'gemini-2.5-flash').trim().replace(/^models\//, '');
+  const custom = (settings.customModel || '').trim().replace(/^models\//, '');
+  if (custom) return custom;
+  const preset = (settings.model || '').trim().replace(/^models\//, '');
+  if (preset && preset !== 'custom' && !preset.startsWith('gemini-2.5')) {
+    return preset;
+  }
+  return DEFAULT_GEMINI_MODEL;
 }
 
 export function buildTutorSystemPrompt(
@@ -82,10 +85,10 @@ function mapGeminiHttpError(status: number, rawMessage: string): string {
     return `权限或地区限制 (HTTP ${status})：${msg}。提示：若在意大利/EEA 地区使用且账号受限，可检查 AI Studio 项目设置或使用“免 Key 一键跳转 Gemini 网页版”。`;
   }
   if (status === 404) {
-    return `所选模型当前不可用 (${msg})。请在“设置”中切换回 gemini-2.5-flash 或输入其它有效模型 ID。`;
+    return `所选模型当前不可用 (${msg})。请在“设置”中切换回 gemini-4-hydrogen 或输入其它有效模型 ID。`;
   }
   if (status === 429) {
-    return '触发了免费额度频率上限 (HTTP 429)。请稍等 30 秒再试，或切换至 gemini-2.5-flash-lite。';
+    return '触发了免费额度频率上限 (HTTP 429)。请稍等 30 秒再试，或切换至 gemini-3.5-flash-lite。';
   }
   return `调用 Gemini 失败 (HTTP ${status})：${msg || '请检查网络连接或稍后再试。'}`;
 }

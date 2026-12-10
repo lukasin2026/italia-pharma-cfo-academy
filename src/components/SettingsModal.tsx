@@ -11,7 +11,11 @@ import {
   X,
 } from 'lucide-react';
 import { useState } from 'react';
-import { GEMINI_MODEL_OPTIONS, testGeminiConnection } from '../services/geminiService';
+import {
+  GEMINI_MODEL_OPTIONS,
+  resolveModelId,
+  testGeminiConnection,
+} from '../services/geminiService';
 import {
   exportSafeBackupJson,
   mergeImportedBackup,
@@ -220,10 +224,14 @@ export function SettingsModal({
               )}
 
               <div>
-                <label style={{ fontSize: 13, fontWeight: 700, display: 'block', marginBottom: 5 }}>
+                <label
+                  htmlFor="select-gemini-model"
+                  style={{ fontSize: 13, fontWeight: 700, display: 'block', marginBottom: 5 }}
+                >
                   模型选择
                 </label>
                 <select
+                  id="select-gemini-model"
                   className="select"
                   value={geminiSettings.model}
                   onChange={(e) => onUpdateSettings({ model: e.target.value })}
@@ -234,16 +242,38 @@ export function SettingsModal({
                     </option>
                   ))}
                 </select>
-                {geminiSettings.model === 'custom' && (
-                  <input
-                    type="text"
-                    className="input mono"
-                    style={{ marginTop: 8 }}
-                    placeholder="输入模型 ID，例如 gemini-2.5-flash"
-                    value={geminiSettings.customModel}
-                    onChange={(e) => onUpdateSettings({ customModel: e.target.value })}
-                  />
-                )}
+
+                <div style={{ marginTop: 10 }}>
+                  <label
+                    htmlFor="input-custom-model-id"
+                    style={{ fontSize: 12.5, fontWeight: 700, display: 'block', marginBottom: 4 }}
+                  >
+                    自定义模型 ID（可选，填写后将优先覆盖上方下拉选项）
+                  </label>
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    <input
+                      id="input-custom-model-id"
+                      type="text"
+                      className="input mono"
+                      placeholder="留空使用上方预设；可手动输入新模型 ID，如 gemini-4-carbon"
+                      value={geminiSettings.customModel}
+                      onChange={(e) => onUpdateSettings({ customModel: e.target.value })}
+                    />
+                    {geminiSettings.customModel.trim() && (
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        style={{ whiteSpace: 'nowrap', flexShrink: 0 }}
+                        onClick={() => onUpdateSettings({ customModel: '' })}
+                      >
+                        清空
+                      </button>
+                    )}
+                  </div>
+                  <div style={{ fontSize: 11.5, color: 'var(--ink-muted)', marginTop: 5 }}>
+                    当前生效模型：<code className="mono">{resolveModelId(geminiSettings)}</code>
+                  </div>
+                </div>
               </div>
 
               {geminiSettings.mode !== 'external' && (

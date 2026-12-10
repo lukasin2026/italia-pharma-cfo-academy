@@ -2,10 +2,16 @@ import type { GeminiSettings, UserState } from '../types/finance';
 
 const STORAGE_KEY = 'accademia_cfo_italia_state_v1';
 
+const ALLOWED_PRESET_MODELS = new Set([
+  'gemini-4-hydrogen',
+  'gemini-3.8-flash',
+  'gemini-3.5-flash-lite',
+]);
+
 export const DEFAULT_GEMINI_SETTINGS: GeminiSettings = {
   mode: 'direct',
   apiKey: '',
-  model: 'gemini-2.5-flash',
+  model: 'gemini-4-hydrogen',
   customModel: '',
   answerLang: 'bilingual',
   gasUrl: '',
@@ -30,6 +36,13 @@ export function loadUserState(): UserState {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) return DEFAULT_USER_STATE;
     const parsed = JSON.parse(raw) as Partial<UserState>;
+    const mergedGemini: GeminiSettings = {
+      ...DEFAULT_GEMINI_SETTINGS,
+      ...(parsed.geminiSettings || {}),
+    };
+    if (!ALLOWED_PRESET_MODELS.has(mergedGemini.model)) {
+      mergedGemini.model = 'gemini-4-hydrogen';
+    }
     return {
       ...DEFAULT_USER_STATE,
       ...parsed,
@@ -43,10 +56,7 @@ export function loadUserState(): UserState {
       theme: parsed.theme === 'dark' ? 'dark' : 'light',
       languageMode:
         parsed.languageMode === 'zh' || parsed.languageMode === 'it' ? parsed.languageMode : 'bilingual',
-      geminiSettings: {
-        ...DEFAULT_GEMINI_SETTINGS,
-        ...(parsed.geminiSettings || {}),
-      },
+      geminiSettings: mergedGemini,
     };
   } catch {
     return DEFAULT_USER_STATE;
