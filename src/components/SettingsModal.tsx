@@ -161,7 +161,7 @@ export function SettingsModal({
                     点 <strong>Get API Key</strong> 即可领免费 Key，无需购买 Gemini 会员。
                   </li>
                   <li>
-                    <strong>隐私与地区提醒：</strong>免费层（Free Tier）提问内容可能被 Google 用于产品改进且欧盟受特定服务条款约束——<strong>请勿输入贵司真实合同/税号/薪资等敏感机密数据</strong>。如需最高隐私（不用于训练）且无限制调用，可在 AI Studio 预充最低 <strong>\$5</strong>（按量计费，非月租，个人学习可使用极久）。
+                    <strong>隐私与地区提醒：</strong>免费层（Free Tier）提问内容可能被 Google 用于产品改进且欧盟受特定服务条款约束——<strong>请勿输入贵司真实合同/税号/薪资等敏感机密数据</strong>。如需最高隐私（不用于训练）且无限制调用，可在 AI Studio 预充最低 <strong>$5</strong>（按量计费，非月租，个人学习可使用极久）。
                   </li>
                   <li>
                     如果暂时不想申请 Key，在提问框点击 <strong>“免 Key 去 Gemini 网页版”</strong>，可一键打包上下文并用您浏览器登录的 Google 账号直接提问。
