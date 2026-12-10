@@ -1,0 +1,431 @@
+import {
+  BookmarkPlus,
+  Check,
+  ExternalLink,
+  KeyRound,
+  Send,
+  Settings,
+  ShieldAlert,
+  Sparkles,
+  Trash2,
+  X,
+} from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import {
+  askGemini,
+  buildExternalGeminiPrompt,
+  buildTutorSystemPrompt,
+  resolveModelId,
+} from '../services/geminiService';
+import type { GeminiMessage, GeminiSettings } from '../types/finance';
+import { SafeMarkdown } from './SafeMarkdown';
+
+interface GeminiTutorDrawerProps {
+  open: boolean;
+  onClose: () => void;
+  contextLabel: string;
+  contextDetail: string;
+  suggestedPrompts: string[];
+  settings: GeminiSettings;
+  onUpdateSettings: (patch: Partial<GeminiSettings>) => void;
+  history: GeminiMessage[];
+  onAppendMessages: (msgs: GeminiMessage[]) => void;
+  onClearHistory: () => void;
+  onSaveNote: (question: string, answer: string, contextLabel: string) => void;
+  onOpenSettings: () => void;
+  draft: string;
+  onDraftChange: (value: string) => void;
+}
+
+export function GeminiTutorDrawer({
+  open,
+  onClose,
+  contextLabel,
+  contextDetail,
+  suggestedPrompts,
+  settings,
+  onUpdateSettings,
+  history,
+  onAppendMessages,
+  onClearHistory,
+  onSaveNote,
+  onOpenSettings,
+  draft,
+  onDraftChange,
+}: GeminiTutorDrawerProps) {
+  const [loading, setLoading] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [savedId, setSavedId] = useState<string | null>(null);
+  const [copiedJump, setCopiedJump] = useState(false);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (scrollRef.current) {
+      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+    }
+  }, [history, loading]);
+
+  if (!open) return null;
+
+  const hasDirectOrGas =
+    (settings.mode === 'direct' && Boolean(settings.apiKey.trim())) ||
+    (settings.mode === 'gas' && Boolean(settings.gasUrl.trim()));
+
+  const handleSend = async (promptOverride?: string) => {
+    const question = (promptOverride ?? draft).trim();
+    if (!question || loading) return;
+
+    if (settings.mode === 'external' || !hasDirectOrGas) {
+      handleOpenExternalGemini(question);
+      return;
+    }
+
+    setErrorMsg(null);
+    const userMsg: GeminiMessage = {
+      id: `u-${Date.now()}`,
+      role: 'user',
+      text: question,
+      createdAt: new Date().toISOString(),
+      contextLabel,
+    };
+
+    if (!promptOverride) onDraftChange('');
+    onAppendMessages([userMsg]);
+    setLoading(true);
+
+    try {
+      const systemPrompt = buildTutorSystemPrompt(
+        contextLabel,
+        contextDetail,
+        settings.answerLang
+      );
+      const replyText = await askGemini(settings, systemPrompt, [...history, userMsg], question);
+      const modelMsg: GeminiMessage = {
+        id: `m-${Date.now() + 1}`,
+        role: 'model',
+        text: replyText,
+        createdAt: new Date().toISOString(),
+        contextLabel,
+      };
+      onAppendMessages([modelMsg]);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : '调用 Gemini 出现异常');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleOpenExternalGemini = (questionOverride?: string) => {
+    const q = (questionOverride ?? draft).trim();
+    const packaged = buildExternalGeminiPrompt(contextLabel, contextDetail, q);
+    navigator.clipboard?.writeText(packaged).catch(() => undefined);
+    setCopiedJump(true);
+    window.setTimeout(() => setCopiedJump(false), 3000);
+    window.open('https://gemini.google.com/app', '_blank', 'noopener,noreferrer');
+  };
+
+  const handleSaveReply = (msgIndex: number, answerText: string, ctx?: string) => {
+    let questionText = '上下文提问';
+    for (let i = msgIndex - 1; i >= 0; i--) {
+      if (history[i].role === 'user') {
+        questionText = history[i].text;
+        break;
+      }
+    }
+    onSaveNote(questionText, answerText, ctx || contextLabel);
+    setSavedId(history[msgIndex].id);
+    window.setTimeout(() => setSavedId(null), 1800);
+  };
+
+  return (
+    <>
+      <div className="tutor-backdrop" onClick={onClose} aria-hidden="true" />
+      <aside className="tutor-drawer" aria-label="Gemini 意国财税导师">
+        {/* Drawer Header */}
+        <div
+          style={{
+            padding: '12px 15px',
+            borderBottom: '1px solid var(--border-hairline)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 8,
+            background: 'var(--bg-surface)',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+            <Sparkles size={17} color="var(--accent-highlight)" />
+            <div>
+              <div style={{ fontWeight: 700, fontSize: 14 }}>Gemini 意国医药财税导师</div>
+              <div className="mono" style={{ fontSize: 11, color: 'var(--ink-muted)' }}>
+                {settings.mode === 'gas'
+                  ? `GAS 代理 · ${resolveModelId(settings)}`
+                  : hasDirectOrGas
+                    ? `API 直连 · ${resolveModelId(settings)}`
+                    : '未填 Key（可填 Key 或一键免 Key 跳转）'}
+              </div>
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+            <button
+              type="button"
+              className="btn btn-sm btn-ghost"
+              onClick={onOpenSettings}
+              title="配置 API Key"
+            >
+              <Settings size={15} />
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm btn-ghost"
+              onClick={onClearHistory}
+              title="清空对话"
+            >
+              <Trash2 size={15} />
+            </button>
+            <button
+              type="button"
+              id="btn-close-tutor"
+              className="btn btn-sm btn-ghost"
+              onClick={onClose}
+              aria-label="关闭导师面板"
+            >
+              <X size={16} />
+            </button>
+          </div>
+        </div>
+
+        {/* Active Context & Answer Language Strip */}
+        <div
+          style={{
+            padding: '9px 14px',
+            background: 'var(--bg-subtle)',
+            borderBottom: '1px solid var(--border-hairline)',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 7,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+            <span className="tag tag-navy" style={{ maxWidth: '64%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              上下文：{contextLabel}
+            </span>
+
+            <div className="lang-segmented">
+              <button
+                type="button"
+                className={settings.answerLang === 'bilingual' ? 'active' : ''}
+                onClick={() => onUpdateSettings({ answerLang: 'bilingual' })}
+              >
+                双语
+              </button>
+              <button
+                type="button"
+                className={settings.answerLang === 'zh' ? 'active' : ''}
+                onClick={() => onUpdateSettings({ answerLang: 'zh' })}
+              >
+                中文
+              </button>
+              <button
+                type="button"
+                className={settings.answerLang === 'it' ? 'active' : ''}
+                onClick={() => onUpdateSettings({ answerLang: 'it' })}
+              >
+                IT
+              </button>
+            </div>
+          </div>
+
+          {/* EEA Privacy Reminder */}
+          <div style={{ display: 'flex', alignItems: 'flex-start', gap: 6, fontSize: 11, color: 'var(--ink-muted)', lineHeight: 1.4 }}>
+            <ShieldAlert size={13} style={{ flexShrink: 0, marginTop: 1 }} />
+            <span>
+              合规提醒：若使用 Google AI Studio 免费 Key，请勿粘贴贵司真实合同、发票号或员工隐私数据，仅就通用准则、法条与脱敏示例提问。
+            </span>
+          </div>
+        </div>
+
+        {/* Chat History & Quick Chips */}
+        <div
+          ref={scrollRef}
+          style={{
+            flex: 1,
+            overflowY: 'auto',
+            padding: '14px',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 12,
+          }}
+        >
+          {history.length === 0 && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <div className="card-subtle" style={{ padding: 12, fontSize: 13 }}>
+                <strong>已就绪：</strong> 提问时我会自动带入您当前的页面背景（
+                <span style={{ color: 'var(--accent-navy-ink)' }}>{contextLabel}</span>
+                ）以及您的业务模型（依诺肝素 S.r.l.、SAP 0L/Z1、2027 并行、DPC 转零售）。
+                {!hasDirectOrGas && (
+                  <div style={{ marginTop: 8, display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-primary"
+                      onClick={onOpenSettings}
+                    >
+                      <KeyRound size={13} />
+                      <span>填入免费 Gemini API Key</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <div>
+                <div style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--ink-muted)', marginBottom: 6 }}>
+                  推荐提问（点击即可提问）：
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  {suggestedPrompts.map((q, idx) => (
+                    <button
+                      key={idx}
+                      type="button"
+                      onClick={() => handleSend(q)}
+                      style={{
+                        padding: '8px 10px',
+                        borderRadius: 6,
+                        border: '1px solid var(--border-hairline)',
+                        background: 'var(--bg-surface)',
+                        textAlign: 'left',
+                        fontSize: 12.5,
+                        color: 'var(--ink-primary)',
+                      }}
+                    >
+                      {q}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {history.map((msg, idx) => {
+            const isUser = msg.role === 'user';
+            return (
+              <div
+                key={msg.id}
+                style={{
+                  alignSelf: isUser ? 'flex-end' : 'stretch',
+                  maxWidth: isUser ? '88%' : '100%',
+                  background: isUser ? 'var(--accent-navy)' : 'var(--bg-subtle)',
+                  color: isUser ? 'var(--ink-inverse)' : 'var(--ink-primary)',
+                  padding: isUser ? '9px 12px' : '11px 13px',
+                  borderRadius: 9,
+                  border: isUser ? 'none' : '1px solid var(--border-hairline)',
+                  fontSize: 13.5,
+                }}
+              >
+                {isUser ? (
+                  <div style={{ whiteSpace: 'pre-wrap' }}>{msg.text}</div>
+                ) : (
+                  <>
+                    <SafeMarkdown content={msg.text} />
+                    <div
+                      style={{
+                        marginTop: 8,
+                        paddingTop: 6,
+                        borderTop: '1px solid var(--border-hairline)',
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                      }}
+                    >
+                      <span style={{ fontSize: 11, color: 'var(--ink-muted)' }}>
+                        {msg.contextLabel}
+                      </span>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-ghost"
+                        onClick={() => handleSaveReply(idx, msg.text, msg.contextLabel)}
+                      >
+                        {savedId === msg.id ? <Check size={13} /> : <BookmarkPlus size={13} />}
+                        <span>{savedId === msg.id ? '已存入笔记' : '收藏笔记'}</span>
+                      </button>
+                    </div>
+                  </>
+                )}
+              </div>
+            );
+          })}
+
+          {loading && (
+            <div className="card-subtle" style={{ padding: '10px 12px', fontSize: 13, color: 'var(--ink-secondary)' }}>
+              Gemini 正在结合意大利 OIC / TUIR / SAP 0L-Z1 架构推演回答…
+            </div>
+          )}
+
+          {errorMsg && (
+            <div className="callout callout-warn" style={{ fontSize: 12.5 }}>
+              <strong>提示：</strong>
+              {errorMsg}
+            </div>
+          )}
+        </div>
+
+        {/* Input Composer */}
+        <div
+          style={{
+            padding: '10px 12px',
+            borderTop: '1px solid var(--border-hairline)',
+            background: 'var(--bg-surface)',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 8,
+          }}
+        >
+          {copiedJump && (
+            <div style={{ fontSize: 11.5, color: 'var(--accent-credit)', fontWeight: 600 }}>
+              已将当前课程上下文 + 提问复制到剪贴板，在打开的 Gemini 网页版中直接粘贴即可！
+            </div>
+          )}
+
+          <textarea
+            id="tutor-question-input"
+            className="textarea"
+            rows={2}
+            placeholder="输入您的意国账务、报税、SAP 0L/Z1 或 Payback 疑问（Enter 发送，Shift+Enter 换行）…"
+            value={draft}
+            onChange={(e) => onDraftChange(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                void handleSend();
+              }
+            }}
+          />
+
+          <div style={{ display: 'flex', gap: 7, justifyContent: 'space-between', alignItems: 'center' }}>
+            <button
+              type="button"
+              id="btn-tutor-external-gemini"
+              className="btn btn-sm"
+              onClick={() => handleOpenExternalGemini()}
+              title="无需 API Key：自动复制含上下文的提问并跳转到您的 Google 账号 Gemini 网页版"
+            >
+              <ExternalLink size={13} />
+              <span>免 Key 去 Gemini 网页版</span>
+            </button>
+
+            <button
+              type="button"
+              id="btn-tutor-send"
+              className="btn btn-sm btn-primary"
+              disabled={loading || (!draft.trim() && hasDirectOrGas)}
+              onClick={() => void handleSend()}
+            >
+              <Send size={13} />
+              <span>{hasDirectOrGas ? '发送提问' : '打包跳转提问'}</span>
+            </button>
+          </div>
+        </div>
+      </aside>
+    </>
+  );
+}

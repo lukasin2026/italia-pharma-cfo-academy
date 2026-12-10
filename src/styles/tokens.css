@@ -1,0 +1,91 @@
+:root {
+  /* Light Theme: Executive European Financial Editorial Desk */
+  --bg-canvas: #faf8f4;
+  --bg-surface: #ffffff;
+  --bg-elevated: #ffffff;
+  --bg-subtle: #f3efe7;
+  --bg-muted: #ebe5da;
+
+  --border-hairline: #e2dcd0;
+  --border-strong: #c8bfb0;
+
+  --ink-primary: #1a2129;
+  --ink-secondary: #4a5562;
+  --ink-muted: #6f7883;
+  --ink-inverse: #faf8f4;
+
+  --accent-navy: #13293d;
+  --accent-navy-soft: #e9eff4;
+  --accent-navy-ink: #13293d;
+
+  --accent-debit: #9e3b2b;
+  --accent-debit-soft: #f9ecea;
+
+  --accent-credit: #2e6b4e;
+  --accent-credit-soft: #eaf3ee;
+
+  --accent-tax: #996515;
+  --accent-tax-soft: #fbf4e4;
+
+  --accent-warn: #a65c1b;
+  --accent-warn-soft: #fcf1e6;
+
+  --accent-highlight: #b5842a;
+  --accent-highlight-soft: #f8f1e2;
+
+  --shadow-xs: 0 1px 2px rgba(19, 41, 61, 0.04);
+  --shadow-sm: 0 2px 6px rgba(19, 41, 61, 0.06);
+  --shadow-md: 0 8px 24px rgba(19, 41, 61, 0.09);
+
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+
+  --font-serif: 'Newsreader', Georgia, 'Songti SC', 'SimSun', serif;
+  --font-sans: 'Plus Jakarta Sans', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --nav-width: 248px;
+  --tutor-width: 380px;
+  --mobile-header-h: 56px;
+  --mobile-tabbar-h: 64px;
+}
+
+[data-theme='dark'] {
+  --bg-canvas: #11161c;
+  --bg-surface: #171e26;
+  --bg-elevated: #1d2530;
+  --bg-subtle: #141a21;
+  --bg-muted: #222b37;
+
+  --border-hairline: #28323f;
+  --border-strong: #394759;
+
+  --ink-primary: #eae6de;
+  --ink-secondary: #b7c0ca;
+  --ink-muted: #8a95a3;
+  --ink-inverse: #11161c;
+
+  --accent-navy: #d2a855;
+  --accent-navy-soft: #262b33;
+  --accent-navy-ink: #e2c074;
+
+  --accent-debit: #e07a68;
+  --accent-debit-soft: #2f1f1e;
+
+  --accent-credit: #58b087;
+  --accent-credit-soft: #1a2d24;
+
+  --accent-tax: #d9a441;
+  --accent-tax-soft: #2b2416;
+
+  --accent-warn: #e09145;
+  --accent-warn-soft: #2c2116;
+
+  --accent-highlight: #d2a855;
+  --accent-highlight-soft: #292318;
+
+  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.25);
+  --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.32);
+  --shadow-md: 0 12px 28px rgba(0, 0, 0, 0.44);
+}
