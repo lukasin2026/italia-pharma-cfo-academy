@@ -93,6 +93,37 @@ function mapGeminiHttpError(status: number, rawMessage: string): string {
   return `调用 Gemini 失败 (HTTP ${status})：${msg || '请检查网络连接或稍后再试。'}`;
 }
 
+function buildNormalizedContents(history: GeminiMessage[], userMessage: string) {
+  const rawTurns: { role: 'user' | 'model'; text: string }[] = [
+    ...history.slice(-10).map((m) => ({
+      role: (m.role === 'model' ? 'model' : 'user') as 'user' | 'model',
+      text: (m.text || '').trim(),
+    })),
+    { role: 'user' as const, text: userMessage.trim() },
+  ].filter((t) => Boolean(t.text));
+
+  const merged: { role: 'user' | 'model'; text: string }[] = [];
+  for (const turn of rawTurns) {
+    const prev = merged[merged.length - 1];
+    if (prev && prev.role === turn.role) {
+      if (prev.text !== turn.text) {
+        prev.text = `${prev.text}\n\n${turn.text}`;
+      }
+    } else {
+      merged.push({ ...turn });
+    }
+  }
+
+  while (merged.length > 0 && merged[0].role !== 'user') {
+    merged.shift();
+  }
+
+  return merged.map((t) => ({
+    role: t.role,
+    parts: [{ text: t.text }],
+  }));
+}
+
 export async function askGemini(
   settings: GeminiSettings,
   systemPrompt: string,
@@ -137,34 +168,41 @@ export async function askGemini(
     model
   )}:generateContent?key=${encodeURIComponent(key)}`;
 
-  const contents = [
-    ...history.slice(-10).map((m) => ({
-      role: m.role === 'model' ? 'model' : 'user',
-      parts: [{ text: m.text }],
-    })),
-    {
-      role: 'user',
-      parts: [{ text: userMessage }],
+  const contents = buildNormalizedContents(history, userMessage);
+
+  const requestBody: {
+    systemInstruction: { parts: { text: string }[] };
+    contents: { role: 'user' | 'model'; parts: { text: string }[] }[];
+    generationConfig?: {
+      thinkingConfig?: { thinkingLevel: 'LOW' | 'MEDIUM' | 'HIGH' | 'XHIGH' };
+    };
+  } = {
+    systemInstruction: {
+      parts: [{ text: systemPrompt }],
     },
-  ];
+    contents,
+  };
+
+  // Gemini 4 defaults to HIGH thinking; MEDIUM avoids latency spikes and avoids hitting token caps
+  if (/^gemini-4-/i.test(model)) {
+    requestBody.generationConfig = {
+      thinkingConfig: { thinkingLevel: 'MEDIUM' },
+    };
+  }
 
   const response = await fetch(endpoint, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      systemInstruction: {
-        parts: [{ text: systemPrompt }],
-      },
-      contents,
-      generationConfig: {
-        temperature: 0.35,
-        maxOutputTokens: 2048,
-      },
-    }),
+    body: JSON.stringify(requestBody),
   });
 
   const payload = (await response.json()) as {
-    candidates?: { content?: { parts?: { text?: string }[] } }[];
+    promptFeedback?: { blockReason?: string };
+    candidates?: {
+      finishReason?: string;
+      content?: { parts?: { text?: string; thought?: boolean }[] };
+    }[];
+    usageMetadata?: { thoughtsTokenCount?: number; candidatesTokenCount?: number };
     error?: { message?: string; status?: string };
   };
 
@@ -172,13 +210,28 @@ export async function askGemini(
     throw new Error(mapGeminiHttpError(response.status, payload.error?.message || ''));
   }
 
-  const text = (payload.candidates?.[0]?.content?.parts || [])
+  const candidate = payload.candidates?.[0];
+  const text = (candidate?.content?.parts || [])
+    .filter((part) => !part.thought && typeof part.text === 'string')
     .map((part) => part.text || '')
     .join('\n')
     .trim();
 
   if (!text) {
-    throw new Error('Gemini 返回了空内容，请尝试换一种问法。');
+    const finishReason = candidate?.finishReason;
+    const blockReason = payload.promptFeedback?.blockReason;
+    const thoughts = payload.usageMetadata?.thoughtsTokenCount;
+    if (blockReason) {
+      throw new Error(`请求被安全策略拦截 (${blockReason})，请调整问题表述后重试。`);
+    }
+    if (finishReason === 'MAX_TOKENS') {
+      throw new Error(
+        `模型推理耗尽了输出配额 (MAX_TOKENS${thoughts ? `，思考消耗 ${thoughts} tokens` : ''})，请精简问题或切换至 gemini-3.8-flash / gemini-3.5-flash-lite 重试。`
+      );
+    }
+    throw new Error(
+      `Gemini 返回了空内容 (状态: ${finishReason || 'NO_CANDIDATE'})，请重试或切换模型。`
+    );
   }
   return text;
 }
@@ -192,3 +245,4 @@ export async function testGeminiConnection(settings: GeminiSettings): Promise<st
   );
   return reply;
 }
+

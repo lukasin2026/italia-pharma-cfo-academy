@@ -111,26 +111,45 @@ function doPost(e) {
         ':generateContent?key=' +
         encodeURIComponent(apiKey);
 
-      const contents = [];
+      const rawTurns = [];
       const history = Array.isArray(req.history) ? req.history : [];
       history.slice(-10).forEach(function (item) {
-        contents.push({
-          role: item.role === 'model' ? 'model' : 'user',
-          parts: [{ text: String(item.text || '') }],
-        });
+        const text = String(item.text || '').trim();
+        if (text) {
+          rawTurns.push({
+            role: item.role === 'model' ? 'model' : 'user',
+            text: text,
+          });
+        }
       });
-      contents.push({
-        role: 'user',
-        parts: [{ text: String(req.message || '') }],
+      const currentMsg = String(req.message || '').trim();
+      if (currentMsg) {
+        rawTurns.push({ role: 'user', text: currentMsg });
+      }
+
+      const contents = [];
+      rawTurns.forEach(function (t) {
+        const prev = contents[contents.length - 1];
+        if (prev && prev.role === t.role) {
+          if (prev.parts[0].text !== t.text) {
+            prev.parts[0].text += '\n\n' + t.text;
+          }
+        } else {
+          contents.push({ role: t.role, parts: [{ text: t.text }] });
+        }
       });
+      while (contents.length > 0 && contents[0].role !== 'user') {
+        contents.shift();
+      }
 
       const body = {
         contents: contents,
-        generationConfig: {
-          temperature: 0.35,
-          maxOutputTokens: 2048,
-        },
       };
+      if (/^gemini-4-/i.test(model)) {
+        body.generationConfig = {
+          thinkingConfig: { thinkingLevel: 'MEDIUM' },
+        };
+      }
       if (req.systemPrompt) {
         body.systemInstruction = {
           parts: [{ text: String(req.systemPrompt) }],
@@ -156,7 +175,20 @@ function doPost(e) {
 
       const candidate = json.candidates && json.candidates[0];
       const parts = (candidate && candidate.content && candidate.content.parts) || [];
-      const answer = parts.map(function (p) { return p.text || ''; }).join('\n').trim();
+      const answer = parts
+        .filter(function (p) { return !p.thought && typeof p.text === 'string'; })
+        .map(function (p) { return p.text || ''; })
+        .join('\n')
+        .trim();
+      if (!answer) {
+        const reason = (json.promptFeedback && json.promptFeedback.blockReason) ||
+          (candidate && candidate.finishReason) ||
+          'NO_CANDIDATE';
+        return jsonOutput_({
+          ok: false,
+          error: 'Gemini 返回了空内容 (状态: ' + reason + ')',
+        });
+      }
       return jsonOutput_({ ok: true, answer: answer });
     }
 

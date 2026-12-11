@@ -99,7 +99,7 @@ export function GeminiTutorDrawer({
         contextDetail,
         settings.answerLang
       );
-      const replyText = await askGemini(settings, systemPrompt, [...history, userMsg], question);
+      const replyText = await askGemini(settings, systemPrompt, history, question);
       const modelMsg: GeminiMessage = {
         id: `m-${Date.now() + 1}`,
         role: 'model',
