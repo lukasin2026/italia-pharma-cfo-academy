@@ -1,15 +1,20 @@
 import {
+  AlertCircle,
   BookOpen,
   Briefcase,
   Calculator,
+  Cloud,
+  CloudOff,
   LayoutDashboard,
+  Lock,
   MessageSquareText,
   Moon,
+  RefreshCw,
   Settings,
   Sun,
 } from 'lucide-react';
 import type { ReactNode } from 'react';
-import type { LanguageMode, NavTab, ThemeMode } from '../types/finance';
+import type { LanguageMode, NavTab, SyncRuntimeStatus, ThemeMode } from '../types/finance';
 
 interface AppShellProps {
   activeTab: NavTab;
@@ -20,7 +25,10 @@ interface AppShellProps {
   onThemeToggle: () => void;
   tutorOpen: boolean;
   onToggleTutor: () => void;
-  onOpenSettings: () => void;
+  onOpenSettings: (tab?: 'gemini' | 'sync' | 'notes') => void;
+  onTriggerManualSync: () => void;
+  onLockApp: () => void;
+  syncStatus: SyncRuntimeStatus;
   completionPct: number;
   hasApiKey: boolean;
   children: ReactNode;
@@ -50,11 +58,29 @@ export function AppShell({
   tutorOpen,
   onToggleTutor,
   onOpenSettings,
+  onTriggerManualSync,
+  onLockApp,
+  syncStatus,
   completionPct,
   hasApiKey,
   children,
   tutorPanel,
 }: AppShellProps) {
+  const renderSyncIcon = () => {
+    if (syncStatus.code === 'syncing') return <RefreshCw size={13} className="spin-slow" />;
+    if (syncStatus.code === 'error') return <AlertCircle size={13} />;
+    if (syncStatus.code === 'unconfigured') return <CloudOff size={13} />;
+    return <Cloud size={13} />;
+  };
+
+  const handleSyncClick = () => {
+    if (syncStatus.code === 'unconfigured') {
+      onOpenSettings('sync');
+    } else {
+      onTriggerManualSync();
+    }
+  };
+
   return (
     <div className="app-shell">
       {/* Desktop Left Sidebar */}
@@ -84,6 +110,21 @@ export function AppShell({
             <div className="progress-track">
               <div className="progress-fill" style={{ width: `${completionPct}%` }} />
             </div>
+
+            <button
+              type="button"
+              id="sync-status-desktop"
+              className={`sync-pill sync-pill-${syncStatus.code}`}
+              onClick={handleSyncClick}
+              title={
+                syncStatus.code === 'unconfigured'
+                  ? '点击打开云盘同步配置'
+                  : '点击立即触发 Google Drive 同步'
+              }
+            >
+              {renderSyncIcon()}
+              <span className="sync-pill-text">{syncStatus.message}</span>
+            </button>
           </div>
         </div>
 
@@ -155,7 +196,7 @@ export function AppShell({
             <span style={{ fontSize: 11, opacity: 0.9 }}>{tutorOpen ? '收起' : '提问'}</span>
           </button>
 
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr auto', gap: 6 }}>
             <button
               type="button"
               id="btn-theme-desktop"
@@ -170,11 +211,21 @@ export function AppShell({
               type="button"
               id="btn-settings-desktop"
               className="btn btn-sm"
-              onClick={onOpenSettings}
-              title="Gemini API 与同步设置"
+              onClick={() => onOpenSettings()}
+              title="Gemini API 与云盘同步设置"
             >
               <Settings size={14} />
               <span>{hasApiKey ? '设置' : '配 Key'}</span>
+            </button>
+            <button
+              type="button"
+              id="btn-lock-desktop"
+              className="btn btn-sm"
+              onClick={onLockApp}
+              title="锁定屏幕（需重新输入密码）"
+              aria-label="锁定屏幕"
+            >
+              <Lock size={14} />
             </button>
           </div>
         </div>
@@ -214,6 +265,17 @@ export function AppShell({
 
           <button
             type="button"
+            id="sync-status-mobile"
+            className="btn btn-sm"
+            onClick={handleSyncClick}
+            title={syncStatus.message}
+            aria-label={syncStatus.message}
+          >
+            {renderSyncIcon()}
+          </button>
+
+          <button
+            type="button"
             id="btn-theme-mobile"
             className="btn btn-sm"
             onClick={onThemeToggle}
@@ -226,10 +288,20 @@ export function AppShell({
             type="button"
             id="btn-settings-mobile"
             className="btn btn-sm"
-            onClick={onOpenSettings}
+            onClick={() => onOpenSettings()}
             aria-label="设置"
           >
             <Settings size={14} />
+          </button>
+
+          <button
+            type="button"
+            id="btn-lock-mobile"
+            className="btn btn-sm"
+            onClick={onLockApp}
+            aria-label="锁定屏幕"
+          >
+            <Lock size={14} />
           </button>
         </div>
       </header>

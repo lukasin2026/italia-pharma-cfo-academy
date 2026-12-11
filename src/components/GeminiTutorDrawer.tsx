@@ -3,6 +3,7 @@ import {
   Check,
   ExternalLink,
   KeyRound,
+  RotateCcw,
   Send,
   Settings,
   ShieldAlert,
@@ -58,6 +59,7 @@ export function GeminiTutorDrawer({
   const [streamingText, setStreamingText] = useState('');
   const [elapsedSec, setElapsedSec] = useState(0);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [lastFailedQuestion, setLastFailedQuestion] = useState<string | null>(null);
   const [savedId, setSavedId] = useState<string | null>(null);
   const [copiedJump, setCopiedJump] = useState(false);
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -103,21 +105,27 @@ export function GeminiTutorDrawer({
     }
 
     setErrorMsg(null);
+    setLastFailedQuestion(null);
     setStreamingText('');
     setElapsedSec(0);
     const controller = new AbortController();
     abortRef.current = controller;
 
-    const userMsg: GeminiMessage = {
-      id: `u-${Date.now()}`,
-      role: 'user',
-      text: question,
-      createdAt: new Date().toISOString(),
-      contextLabel,
-    };
+    const lastMsg = history[history.length - 1];
+    const isSameTrailingUser =
+      lastMsg && lastMsg.role === 'user' && lastMsg.text.trim() === question;
 
     if (!promptOverride) onDraftChange('');
-    onAppendMessages([userMsg]);
+    if (!isSameTrailingUser) {
+      const userMsg: GeminiMessage = {
+        id: `u-${Date.now()}`,
+        role: 'user',
+        text: question,
+        createdAt: new Date().toISOString(),
+        contextLabel,
+      };
+      onAppendMessages([userMsg]);
+    }
     setLoading(true);
 
     try {
@@ -140,6 +148,7 @@ export function GeminiTutorDrawer({
       };
       onAppendMessages([modelMsg]);
     } catch (err) {
+      setLastFailedQuestion(question);
       setErrorMsg(err instanceof Error ? err.message : '调用 Gemini 出现异常');
     } finally {
       abortRef.current = null;
@@ -212,7 +221,11 @@ export function GeminiTutorDrawer({
             <button
               type="button"
               className="btn btn-sm btn-ghost"
-              onClick={onClearHistory}
+              onClick={() => {
+                setErrorMsg(null);
+                setLastFailedQuestion(null);
+                onClearHistory();
+              }}
               title="清空对话"
             >
               <Trash2 size={15} />
@@ -443,7 +456,18 @@ export function GeminiTutorDrawer({
                 <strong>提示：</strong>
                 {errorMsg}
               </div>
-              <div style={{ marginTop: 8 }}>
+              <div style={{ marginTop: 8, display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                {lastFailedQuestion && (
+                  <button
+                    type="button"
+                    id="btn-tutor-retry"
+                    className="btn btn-sm btn-primary"
+                    onClick={() => void handleSend(lastFailedQuestion)}
+                  >
+                    <RotateCcw size={12} />
+                    <span>重试一次</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   className="btn btn-sm"

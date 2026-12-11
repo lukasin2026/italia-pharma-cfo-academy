@@ -22,6 +22,7 @@ export const TAX_CALENDAR_ITEMS: TaxDeadlineItem[] = [
   {
     id: 'cal-monthly-16',
     month: 1,
+    recurringMonthly: true,
     dayLabel: '每月16日',
     category: 'IVA',
     title: {
@@ -38,8 +39,27 @@ export const TAX_CALENDAR_ITEMS: TaxDeadlineItem[] = [
     riskLevel: 'high',
   },
   {
+    id: 'cal-dec-31',
+    month: 1,
+    dayLabel: '1月底（所得税报后3月内）',
+    category: 'TP_BOOKS',
+    title: {
+      zh: '法定电子账簿及电子发票 Conservazione Sostitutiva 十年合规封存',
+      it: 'Completamento Conservazione Sostitutiva Digitale a Norma (entro 3 mesi da Redditi)',
+    },
+    frequency: { zh: '年度归档闭环', it: 'Annuale' },
+    f24Code: 'N/A (Provider AgID)',
+    legalBasis: 'D.M. 17.06.2014 & Linee Guida AgID',
+    pharmaNote: {
+      zh: '通常在提交所得税年报（10 月 31 日）后的 3 个月内（即次年 **1 月 31 日**左右），必须完成上一整个会计年度的 SDI 发票、Libro Giornale、Registri IVA、Inventari 的法定电子签名封存归档！SAP 团队上线必须内置该接口检验。',
+      it: 'Entro 3 mesi dal termine di invio dei Redditi SC (generalmente fine gennaio), tutti i libri contabili e le fatture elettroniche dell’anno precedente devono essere versati in Conservazione Sostitutiva presso un conservatore accreditato.',
+    },
+    riskLevel: 'high',
+  },
+  {
     id: 'cal-feb-25',
     month: 2,
+    recurringMonthly: true,
     dayLabel: '每月25日',
     category: 'IVA',
     title: {
@@ -200,6 +220,24 @@ export const TAX_CALENDAR_ITEMS: TaxDeadlineItem[] = [
     riskLevel: 'medium',
   },
   {
+    id: 'cal-aug-20',
+    month: 8,
+    dayLabel: '8月20日',
+    category: 'IVA',
+    title: {
+      zh: '8月 Ferragosto 顺延税期（原 8 月 16 日 F24）+ 8 月暑期行政暂停（Sospensione Feriale）',
+      it: 'Proroga di Ferragosto (Versamenti F24 del 16/08 differiti al 20/08) e Sospensione Feriale',
+    },
+    frequency: { zh: '年度 8 月特殊窗口（8月1日–8月20日/9月4日）', it: 'Annuale (Agosto)' },
+    f24Code: '6007 / 1040 / DM10',
+    legalBasis: 'Art. 3-quater D.L. 16/2012 & Art. 7-quater D.L. 193/2016',
+    pharmaNote: {
+      zh: '意大利税法规定 **8 月 1 日至 8 月 20 日** 到期的 F24 税款（含 7 月份 IVA、医生预扣税 1040 及 INPS 社保）自动顺延至 **8 月 20 日**缴纳且免收滞纳金；同时 **8 月 1 日至 9 月 4 日** 为税务局文件补正及 Avviso Bonario 付款宽限暂停期（Sospensione Feriale），但深圳总部财务仍须在放假前提前锁好银行资金头寸与网银授权！',
+      it: 'I versamenti F24 in scadenza tra il 1° e il 20 agosto slittano al 20 agosto senza maggiorazioni (Proroga di Ferragosto); sospensione dal 1° agosto al 4 settembre per termini di risposta ad avvisi bonari/controlli AdE.',
+    },
+    riskLevel: 'high',
+  },
+  {
     id: 'cal-sep-16',
     month: 9,
     dayLabel: '9月16日',
@@ -209,7 +247,7 @@ export const TAX_CALENDAR_ITEMS: TaxDeadlineItem[] = [
       it: 'Trasmissione LIPE Q2 (Liquidazioni Periodiche Maggio-Giugno)',
     },
     frequency: { zh: '季度', it: 'Trimestrale' },
-    f24Code: 'N/A',
+    f24Code: 'N/A (Telematico AdE)',
     legalBasis: 'Art. 21-bis D.L. 78/2010',
     pharmaNote: {
       zh: '由于 8 月休假制度，Q2 LIPE 法定延后至 9 月 16 日申报。注意核对 6–8 月医院与批发商夏季集中开票及假期前采购的反向征收。',
@@ -288,23 +326,5 @@ export const TAX_CALENDAR_ITEMS: TaxDeadlineItem[] = [
       it: 'Versamento acconto 90% imposta sostitutiva rivalutazione TFR (cod. 1712). Ricordare anche il 27 dicembre per l’Acconto IVA (normalmente non dovuto se in credito strutturale o con metodo previsionale).',
     },
     riskLevel: 'medium',
-  },
-  {
-    id: 'cal-dec-31',
-    month: 1,
-    dayLabel: '1月底（所得税报后3月内）',
-    category: 'TP_BOOKS',
-    title: {
-      zh: '法定电子账簿及电子发票 Conservazione Sostitutiva 十年合规封存',
-      it: 'Completamento Conservazione Sostitutiva Digitale a Norma (entro 3 mesi da Redditi)',
-    },
-    frequency: { zh: '年度归档闭环', it: 'Annuale' },
-    f24Code: 'N/A (Provider AgID)',
-    legalBasis: 'D.M. 17.06.2014 & Linee Guida AgID',
-    pharmaNote: {
-      zh: '通常在提交所得税年报（10 月 31 日）后的 3 个月内（即次年 **1 月 31 日**左右），必须完成上一整个会计年度的 SDI 发票、Libro Giornale、Registri IVA、Inventari 的法定电子签名封存归档！SAP 团队上线必须内置该接口检验。',
-      it: 'Entro 3 mesi dal termine di invio dei Redditi SC (generalmente fine gennaio), tutti i libri contabili e le fatture elettroniche dell’anno precedente devono essere versati in Conservazione Sostitutiva presso un conservatore accreditato.',
-    },
-    riskLevel: 'high',
   },
 ];

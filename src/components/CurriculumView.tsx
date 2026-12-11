@@ -55,6 +55,15 @@ export function CurriculumView({
   const prevEntry = currentIdx > 0 ? flatLessons[currentIdx - 1] : null;
   const nextEntry = currentIdx < flatLessons.length - 1 ? flatLessons[currentIdx + 1] : null;
 
+  const selectLessonAndScroll = (moduleId: string, lessonId: string) => {
+    onSelectLesson(moduleId, lessonId);
+    const workspace = document.querySelector('.main-workspace');
+    if (workspace && 'scrollTo' in workspace) {
+      workspace.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
   const handleCopyPhrase = (id: string, text: string) => {
     navigator.clipboard?.writeText(text).catch(() => undefined);
     setCopiedId(id);
@@ -86,15 +95,18 @@ export function CurriculumView({
             value={activeLesson.id}
             onChange={(e) => {
               const found = flatLessons.find((x) => x.lesson.id === e.target.value);
-              if (found) onSelectLesson(found.module.id, found.lesson.id);
+              if (found) selectLessonAndScroll(found.module.id, found.lesson.id);
             }}
           >
             {CURRICULUM_MODULES.map((mod) => (
-              <optgroup key={mod.id} label={`${mod.code} · ${mod.title.zh}`}>
+              <optgroup
+                key={mod.id}
+                label={`${mod.code} · ${languageMode === 'it' ? mod.title.it : mod.title.zh}`}
+              >
                 {mod.lessons.map((les) => (
                   <option key={les.id} value={les.id}>
                     {userState.completedLessonIds.includes(les.id) ? '✓ ' : ''}
-                    {les.code} {les.title.zh}
+                    {les.code} {languageMode === 'it' ? les.title.it : les.title.zh}
                   </option>
                 ))}
               </optgroup>
@@ -112,6 +124,7 @@ export function CurriculumView({
         >
           {CURRICULUM_MODULES.map((mod) => {
             const modSelected = mod.id === activeModule.id;
+            const modTitleText = languageMode === 'it' ? mod.title.it : mod.title.zh;
             return (
               <div key={mod.id}>
                 <div
@@ -125,7 +138,7 @@ export function CurriculumView({
                   }}
                 >
                   <span>
-                    {mod.code} · {mod.title.zh.slice(0, 12)}…
+                    {mod.code} · {modTitleText.slice(0, 14)}…
                   </span>
                   <span className="mono">
                     {mod.lessons.filter((l) => userState.completedLessonIds.includes(l.id)).length}/
@@ -141,7 +154,7 @@ export function CurriculumView({
                       <button
                         key={les.id}
                         type="button"
-                        onClick={() => onSelectLesson(mod.id, les.id)}
+                        onClick={() => selectLessonAndScroll(mod.id, les.id)}
                         style={{
                           display: 'flex',
                           alignItems: 'flex-start',
@@ -474,7 +487,7 @@ export function CurriculumView({
               <button
                 type="button"
                 className="btn"
-                onClick={() => onSelectLesson(prevEntry.module.id, prevEntry.lesson.id)}
+                onClick={() => selectLessonAndScroll(prevEntry.module.id, prevEntry.lesson.id)}
               >
                 <ArrowLeft size={15} />
                 <span>上一节 {prevEntry.lesson.code}</span>
@@ -487,7 +500,7 @@ export function CurriculumView({
               <button
                 type="button"
                 className="btn btn-primary"
-                onClick={() => onSelectLesson(nextEntry.module.id, nextEntry.lesson.id)}
+                onClick={() => selectLessonAndScroll(nextEntry.module.id, nextEntry.lesson.id)}
               >
                 <span>
                   下一节 {nextEntry.lesson.code} · {nextEntry.lesson.title.zh.slice(0, 14)}…

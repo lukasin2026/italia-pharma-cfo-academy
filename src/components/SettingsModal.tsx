@@ -1,4 +1,5 @@
 import {
+  Activity,
   Check,
   CloudDownload,
   CloudUpload,
@@ -6,57 +7,101 @@ import {
   Download,
   Eye,
   EyeOff,
+  Link2,
+  Lock,
+  RefreshCw,
   Trash2,
   Upload,
+  Wifi,
   X,
 } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { buildPairingLink, pingDriveSync } from '../services/driveSyncService';
 import {
   GEMINI_MODEL_OPTIONS,
   resolveModelId,
   testGeminiConnection,
 } from '../services/geminiService';
-import {
-  exportSafeBackupJson,
-  mergeImportedBackup,
-  syncPullFromGas,
-  syncPushToGas,
-} from '../services/storageService';
-import type { GeminiSettings, UserState } from '../types/finance';
+import { exportSafeBackupJson, mergeImportedBackup, verifyAuthPin } from '../services/storageService';
+import type { GeminiSettings, SyncRuntimeStatus, UserState } from '../types/finance';
+
+export type SettingsTab = 'gemini' | 'sync' | 'notes';
 
 interface SettingsModalProps {
   open: boolean;
+  initialTab?: SettingsTab;
   onClose: () => void;
   userState: UserState;
+  syncStatus: SyncRuntimeStatus;
   onUpdateSettings: (patch: Partial<GeminiSettings>) => void;
   onReplaceUserState: (next: UserState) => void;
+  onTriggerSyncPush: () => Promise<void>;
+  onTriggerSyncPull: () => Promise<void>;
+  onUpdatePin: (newPin: string) => void;
+  onLockApp: () => void;
   onDeleteNote: (noteId: string) => void;
   onResetProgress: () => void;
 }
 
-type SettingsTab = 'gemini' | 'sync' | 'notes';
+const EVENT_TYPE_LABELS: Record<string, string> = {
+  login: '登录同步',
+  lesson_complete: '课程打卡',
+  lesson_uncomplete: '取消打卡',
+  quiz_answer: '自测作答',
+  close_task: '月结核对',
+  anomaly_solved: '异动破案',
+  note_saved: '收藏笔记',
+  note_deleted: '删除笔记',
+  progress_reset: '重置进度',
+  manual_sync: '手动同步',
+};
 
 export function SettingsModal({
   open,
+  initialTab = 'gemini',
   onClose,
   userState,
+  syncStatus,
   onUpdateSettings,
   onReplaceUserState,
+  onTriggerSyncPush,
+  onTriggerSyncPull,
+  onUpdatePin,
+  onLockApp,
   onDeleteNote,
   onResetProgress,
 }: SettingsModalProps) {
-  const [tab, setTab] = useState<SettingsTab>('gemini');
+  const [tab, setTab] = useState<SettingsTab>(initialTab);
   const [showKey, setShowKey] = useState(false);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<string | null>(null);
-  const [syncStatus, setSyncStatus] = useState<string | null>(null);
+  const [pingLoading, setPingLoading] = useState(false);
+  const [syncMessage, setSyncMessage] = useState<string | null>(null);
+  const [copiedPairLink, setCopiedPairLink] = useState(false);
   const [copiedNoteId, setCopiedNoteId] = useState<string | null>(null);
+
+  const [currentPinInput, setCurrentPinInput] = useState('');
+  const [newPinInput, setNewPinInput] = useState('');
+  const [pinMsg, setPinMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
 
   if (!open) return null;
 
   const { geminiSettings } = userState;
+  const activityLog = userState.activityLog || [];
 
-  const handleTest = async () => {
+  const handleTestGemini = async () => {
     setTesting(true);
     setTestResult(null);
     try {
@@ -66,6 +111,53 @@ export function SettingsModal({
       setTestResult(`连接失败：${err instanceof Error ? err.message : '未知错误'}`);
     } finally {
       setTesting(false);
+    }
+  };
+
+  const handlePingDrive = async () => {
+    setPingLoading(true);
+    setSyncMessage('正在测试 Google Apps Script 与云盘文件夹连接...');
+    try {
+      const res = await pingDriveSync(geminiSettings);
+      setSyncMessage(
+        `连接正常！已锁定云盘文件夹「${res.folderName || 'Linda 学习计划'}」`
+      );
+    } catch (err) {
+      setSyncMessage(`连接失败：${err instanceof Error ? err.message : '未知错误'}`);
+    } finally {
+      setPingLoading(false);
+    }
+  };
+
+  const handleGasPush = async () => {
+    setSyncMessage('正在上传最新学习进度与活动轨迹到 Google Drive...');
+    try {
+      await onTriggerSyncPush();
+      setSyncMessage('实时上传成功！已同步至 Linda 学习计划 Sheet 与 JSON 快照。');
+    } catch (err) {
+      setSyncMessage(`上传失败：${err instanceof Error ? err.message : '网络错误'}`);
+    }
+  };
+
+  const handleGasPull = async () => {
+    setSyncMessage('正在从 Google Drive 拉取并智能合并云端学习进度...');
+    try {
+      await onTriggerSyncPull();
+      setSyncMessage('拉取合并成功！已保留两端最新打卡与笔记记录。');
+    } catch (err) {
+      setSyncMessage(`拉取失败：${err instanceof Error ? err.message : '网络错误'}`);
+    }
+  };
+
+  const handleCopyPairingLink = () => {
+    try {
+      const link = buildPairingLink(geminiSettings);
+      navigator.clipboard?.writeText(link).catch(() => undefined);
+      setCopiedPairLink(true);
+      setSyncMessage('已复制跨端一键配对链接！发送到手机浏览器打开并输入登录密码，即可自动接通实时云同步。');
+      window.setTimeout(() => setCopiedPairLink(false), 2600);
+    } catch (err) {
+      setSyncMessage(err instanceof Error ? err.message : '生成配对链接失败');
     }
   };
 
@@ -87,42 +179,50 @@ export function SettingsModal({
       try {
         const merged = mergeImportedBackup(userState, String(reader.result || '{}'));
         onReplaceUserState(merged);
-        setSyncStatus('学习进度与笔记已成功恢复！');
+        setSyncMessage('学习进度与笔记已成功恢复！');
       } catch (err) {
-        setSyncStatus(`导入失败：${err instanceof Error ? err.message : '文件格式错误'}`);
+        setSyncMessage(`导入失败：${err instanceof Error ? err.message : '文件格式错误'}`);
       }
     };
     reader.readAsText(file);
   };
 
-  const handleGasPush = async () => {
-    setSyncStatus('正在上传学习进度到 Google Sheets...');
-    try {
-      const updatedAt = await syncPushToGas(userState);
-      onReplaceUserState({ ...userState, lastSyncedAt: updatedAt });
-      setSyncStatus(`上传成功（${new Date(updatedAt).toLocaleString()}）`);
-    } catch (err) {
-      setSyncStatus(`上传失败：${err instanceof Error ? err.message : '网络错误'}`);
+  const handleChangePin = () => {
+    if (!verifyAuthPin(currentPinInput, userState.authPin)) {
+      setPinMsg('当前密码不正确，请核对后重试。');
+      return;
     }
-  };
-
-  const handleGasPull = async () => {
-    setSyncStatus('正在从 Google Sheets 拉取进度...');
-    try {
-      const next = await syncPullFromGas(userState);
-      onReplaceUserState(next);
-      setSyncStatus(`拉取合并成功（云端时间戳：${next.lastSyncedAt || ''}）`);
-    } catch (err) {
-      setSyncStatus(`拉取失败：${err instanceof Error ? err.message : '网络错误'}`);
+    const cleanNew = newPinInput.trim();
+    if (cleanNew.length < 4) {
+      setPinMsg('新密码长度至少需要 4 位字符或数字。');
+      return;
     }
+    onUpdatePin(cleanNew);
+    setCurrentPinInput('');
+    setNewPinInput('');
+    setPinMsg('登录密码已更新，下次解锁请使用新密码！');
   };
 
   return (
-    <div className="modal-overlay" role="dialog" aria-modal="true" aria-label="系统与 Gemini 设置">
+    <div
+      className="modal-overlay"
+      role="dialog"
+      aria-modal="true"
+      aria-label="系统与 Gemini 设置"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
       <div className="modal-panel">
         <div className="modal-header">
-          <h2 style={{ fontSize: 18 }}>Gemini AI 与跨端同步设置</h2>
-          <button type="button" className="btn btn-sm btn-ghost" onClick={onClose} aria-label="关闭">
+          <h2 style={{ fontSize: 18 }}>Gemini AI · 登录密码与 Google Drive 实时同步</h2>
+          <button
+            type="button"
+            id="btn-close-settings"
+            className="btn btn-sm btn-ghost"
+            onClick={onClose}
+            aria-label="关闭"
+          >
             <X size={17} />
           </button>
         </div>
@@ -131,6 +231,7 @@ export function SettingsModal({
           <div className="subtabs" style={{ marginBottom: 0 }}>
             <button
               type="button"
+              id="settings-tab-gemini"
               className={`subtab-btn ${tab === 'gemini' ? 'active' : ''}`}
               onClick={() => setTab('gemini')}
             >
@@ -138,13 +239,15 @@ export function SettingsModal({
             </button>
             <button
               type="button"
+              id="settings-tab-sync"
               className={`subtab-btn ${tab === 'sync' ? 'active' : ''}`}
               onClick={() => setTab('sync')}
             >
-              手机/电脑云同步与备份
+              云盘同步与访问密码
             </button>
             <button
               type="button"
+              id="settings-tab-notes"
               className={`subtab-btn ${tab === 'notes' ? 'active' : ''}`}
               onClick={() => setTab('notes')}
             >
@@ -305,7 +408,7 @@ export function SettingsModal({
                     type="button"
                     className="btn btn-primary"
                     disabled={testing}
-                    onClick={() => void handleTest()}
+                    onClick={() => void handleTestGemini()}
                   >
                     {testing ? '测试中...' : '测试连接'}
                   </button>
@@ -319,13 +422,41 @@ export function SettingsModal({
 
           {tab === 'sync' && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-              <div className="card-subtle" style={{ padding: 12, fontSize: 12.5 }}>
-                <strong>手机与电脑跨端同步方案：</strong>
-                <br />
-                1) <strong>轻量离线备份</strong>：直接导出 JSON 文件传给手机导入。
-                <br />
-                2) <strong>Google Apps Script 云端同步/代理</strong>：将本仓库中{' '}
-                <code>google-apps-script/Code.template.gs</code> 部署到您个人的 Google Apps Script，在下方填入 Web App URL，即可把学习进度、笔记与 API Key 代理无缝打通手机与桌面。
+              {/* Real-time Cloud Sync Setup Card */}
+              <div className="card-subtle" style={{ padding: 13, fontSize: 12.5 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                  <strong>Google Drive 实时进度同步（Linda 学习计划）</strong>
+                  <span className={`tag mono ${syncStatus.code === 'synced' ? 'tag-credit' : syncStatus.code === 'error' ? 'tag-debit' : 'tag-navy'}`}>
+                    {syncStatus.message}
+                  </span>
+                </div>
+                <p style={{ marginTop: 6, color: 'var(--ink-secondary)', lineHeight: 1.55 }}>
+                  部署本网盘目录 <code>04_应用源码与云同步部署包/Code.template.gs</code> 到您的{' '}
+                  <a href="https://script.google.com/" target="_blank" rel="noreferrer">
+                    Google Apps Script
+                  </a>{' '}
+                  并运行一次 <code>setupDatabase</code>，系统就会在「Linda 学习计划」云盘内自动创建{' '}
+                  <code>Linda_学习进度与同步数据库</code>（4 张明细表 + 实时 JSON 快照），每次登录与学习打卡均会自动触发实时同步！
+                </p>
+
+                <label
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 8,
+                    marginTop: 10,
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                  }}
+                >
+                  <input
+                    id="checkbox-auto-sync"
+                    type="checkbox"
+                    checked={geminiSettings.autoSyncEnabled !== false}
+                    onChange={(e) => onUpdateSettings({ autoSyncEnabled: e.target.checked })}
+                  />
+                  <span>登录解锁、课程打卡、自测作答与月结勾选后自动实时保存至云盘</span>
+                </label>
               </div>
 
               <label style={{ fontSize: 12.5 }}>
@@ -333,6 +464,7 @@ export function SettingsModal({
                   GAS Web App URL
                 </span>
                 <input
+                  id="input-gas-url"
                   type="url"
                   className="input mono"
                   placeholder="https://script.google.com/macros/s/.../exec"
@@ -347,6 +479,7 @@ export function SettingsModal({
                     SYNC_TOKEN 口令
                   </span>
                   <input
+                    id="input-gas-token"
                     type="password"
                     className="input mono"
                     placeholder="与 GAS 脚本属性一致"
@@ -356,9 +489,10 @@ export function SettingsModal({
                 </label>
                 <label style={{ fontSize: 12.5 }}>
                   <span style={{ fontWeight: 700, display: 'block', marginBottom: 4 }}>
-                    档案名 (ProfileKey)
+                    学习档案标识 (ProfileKey)
                   </span>
                   <input
+                    id="input-profile-key"
                     type="text"
                     className="input mono"
                     value={geminiSettings.profileKey}
@@ -368,14 +502,48 @@ export function SettingsModal({
               </div>
 
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-                <button type="button" className="btn btn-primary btn-sm" onClick={() => void handleGasPush()}>
+                <button
+                  type="button"
+                  id="btn-ping-drive"
+                  className="btn btn-sm"
+                  disabled={pingLoading}
+                  onClick={() => void handlePingDrive()}
+                >
+                  <Wifi size={14} />
+                  <span>{pingLoading ? '测试中...' : '测试云盘连接 (Ping)'}</span>
+                </button>
+                <button
+                  type="button"
+                  id="btn-push-drive"
+                  className="btn btn-primary btn-sm"
+                  onClick={() => void handleGasPush()}
+                >
                   <CloudUpload size={14} />
-                  <span>上传进度到云端</span>
+                  <span>立即上传同步</span>
                 </button>
-                <button type="button" className="btn btn-sm" onClick={() => void handleGasPull()}>
+                <button
+                  type="button"
+                  id="btn-pull-drive"
+                  className="btn btn-sm"
+                  onClick={() => void handleGasPull()}
+                >
                   <CloudDownload size={14} />
-                  <span>从云端拉取覆盖</span>
+                  <span>从云盘拉取合并</span>
                 </button>
+                {geminiSettings.gasUrl.trim() && (
+                  <button
+                    type="button"
+                    id="btn-copy-pairing-link"
+                    className="btn btn-accent btn-sm"
+                    onClick={handleCopyPairingLink}
+                  >
+                    {copiedPairLink ? <Check size={14} /> : <Link2 size={14} />}
+                    <span>{copiedPairLink ? '已复制配对链接' : '复制手机一键配对链接'}</span>
+                  </button>
+                )}
+              </div>
+
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
                 <button type="button" className="btn btn-sm" onClick={handleExportJson}>
                   <Download size={14} />
                   <span>导出进度 JSON</span>
@@ -392,9 +560,123 @@ export function SettingsModal({
                 </label>
               </div>
 
-              {syncStatus && (
-                <div style={{ fontSize: 12.5, color: 'var(--accent-navy-ink)' }}>{syncStatus}</div>
+              {syncMessage && (
+                <div className="callout callout-info" style={{ fontSize: 12.5, padding: '8px 11px' }}>
+                  {syncMessage}
+                </div>
               )}
+
+              {/* Activity & Trigger Audit Log Preview */}
+              <div className="card-subtle" style={{ padding: 12 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 13, fontWeight: 700 }}>
+                    <Activity size={14} color="var(--accent-navy-ink)" />
+                    <span>最近登录与学习进度触发流水（共 {activityLog.length} 条）</span>
+                  </span>
+                  {syncStatus.lastSyncedAt && (
+                    <span className="mono" style={{ fontSize: 11, color: 'var(--ink-muted)' }}>
+                      最近同步：{new Date(syncStatus.lastSyncedAt).toLocaleTimeString()}
+                    </span>
+                  )}
+                </div>
+
+                {activityLog.length === 0 ? (
+                  <div style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
+                    暂无操作流水；登录后或勾选课程进度将实时在此生成追踪事件。
+                  </div>
+                ) : (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 5, maxHeight: 150, overflowY: 'auto' }}>
+                    {activityLog.slice(0, 8).map((ev) => (
+                      <div
+                        key={ev.id}
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          gap: 8,
+                          fontSize: 12,
+                          padding: '5px 8px',
+                          background: 'var(--bg-surface)',
+                          borderRadius: 5,
+                          border: '1px solid var(--border-hairline)',
+                        }}
+                      >
+                        <div style={{ minWidth: 0 }}>
+                          <span className="tag tag-navy" style={{ marginRight: 6, fontSize: 10.5 }}>
+                            {EVENT_TYPE_LABELS[ev.type] || ev.type}
+                          </span>
+                          <span>{ev.detail}</span>
+                        </div>
+                        <span className="mono" style={{ fontSize: 11, color: 'var(--ink-muted)', whiteSpace: 'nowrap', flexShrink: 0 }}>
+                          {ev.completionPct}% · {new Date(ev.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Password Management Section */}
+              <div
+                style={{
+                  borderTop: '1px solid var(--border-hairline)',
+                  paddingTop: 12,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 10,
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+                  <strong style={{ fontSize: 13 }}>网站登录密码与锁屏保护</strong>
+                  <button
+                    type="button"
+                    id="btn-lock-from-settings"
+                    className="btn btn-sm"
+                    onClick={() => {
+                      onClose();
+                      onLockApp();
+                    }}
+                  >
+                    <Lock size={13} />
+                    <span>立即锁定屏幕</span>
+                  </button>
+                </div>
+
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr auto', gap: 8, alignItems: 'end' }}>
+                  <label style={{ fontSize: 12 }}>
+                    <span style={{ display: 'block', marginBottom: 3, color: 'var(--ink-secondary)' }}>
+                      当前密码
+                    </span>
+                    <input
+                      id="input-current-pin"
+                      type="password"
+                      inputMode="numeric"
+                      className="input mono"
+                      placeholder="输入当前密码"
+                      value={currentPinInput}
+                      onChange={(e) => setCurrentPinInput(e.target.value)}
+                    />
+                  </label>
+                  <label style={{ fontSize: 12 }}>
+                    <span style={{ display: 'block', marginBottom: 3, color: 'var(--ink-secondary)' }}>
+                      设置新密码 (4位+)
+                    </span>
+                    <input
+                      id="input-new-pin"
+                      type="password"
+                      inputMode="numeric"
+                      className="input mono"
+                      placeholder="新密码"
+                      value={newPinInput}
+                      onChange={(e) => setNewPinInput(e.target.value)}
+                    />
+                  </label>
+                  <button type="button" id="btn-update-pin" className="btn btn-sm" onClick={handleChangePin}>
+                    <RefreshCw size={13} />
+                    <span>修改密码</span>
+                  </button>
+                </div>
+                {pinMsg && <div style={{ fontSize: 12, color: 'var(--accent-navy-ink)' }}>{pinMsg}</div>}
+              </div>
 
               <div style={{ borderTop: '1px solid var(--border-hairline)', paddingTop: 12 }}>
                 <button
@@ -403,7 +685,7 @@ export function SettingsModal({
                   style={{ color: 'var(--accent-debit)', borderColor: 'var(--accent-debit)' }}
                   onClick={() => {
                     onResetProgress();
-                    setSyncStatus('学习打卡与自测记录已重置（保留 API 配置）。');
+                    setSyncMessage('学习打卡与自测记录已重置（保留 API 与云同步配置）。');
                   }}
                 >
                   重置全部学习进度与测验记录

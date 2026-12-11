@@ -22,6 +22,13 @@ function formatEur(n: number): string {
   }).format(n);
 }
 
+function formatSignedEur(n: number): string {
+  const rounded = Math.round(n);
+  if (rounded === 0) return '0 €';
+  const prefix = rounded > 0 ? '+' : '-';
+  return `${prefix}${formatEur(Math.abs(rounded))}`;
+}
+
 export function ScenarioSimulator({
   selectedScenarioId,
   onSelectScenario,
@@ -31,6 +38,7 @@ export function ScenarioSimulator({
   const [simMode, setSimMode] = useState<SimMode>('mapper');
   const [catFilter, setCatFilter] = useState<string>('all');
   const [selectedLineId, setSelectedLineId] = useState<string | null>(null);
+  const [statementLedger, setStatementLedger] = useState<'0L' | 'Z1'>('0L');
 
   // DPC -> Retail Simulator State (100% anonymized illustrative pharma metrics)
   const [annualPacks, setAnnualPacks] = useState<number>(200000);
@@ -56,36 +64,48 @@ export function ScenarioSimulator({
     setSelectedLineId(null);
   };
 
-  // Compute statement impacts across entire scenario OR focused single line
+  // Compute signed net statement impacts across active ledger OR focused single line
   const impactMap = useMemo(() => {
-    const map = new Map<string, { sign: '+' | '-'; active: boolean; amount: number }>();
-    const activeLines = selectedLineId
-      ? activeScenario.journalLines.filter((l) => l.id === selectedLineId)
-      : activeScenario.journalLines;
+    const map = new Map<
+      string,
+      { netAmount: number; lineCount: number; active: boolean; ledgerTag?: '0L+Z1' | '0L' | 'Z1' }
+    >();
 
-    for (const line of activeScenario.journalLines) {
-      const isFocused = !selectedLineId || line.id === selectedLineId;
-      for (const stId of line.mappedStatementIds) {
-        if (!isFocused && map.has(stId)) continue;
-        if (isFocused) {
-          const prev = map.get(stId);
+    if (selectedLineId) {
+      const focusedLine = activeScenario.journalLines.find((l) => l.id === selectedLineId);
+      if (focusedLine) {
+        const signed = focusedLine.impactSign === '+' ? focusedLine.amountEur : -focusedLine.amountEur;
+        for (const stId of focusedLine.mappedStatementIds) {
           map.set(stId, {
-            sign: line.impactSign,
-            active: Boolean(selectedLineId),
-            amount: (prev && prev.active ? prev.amount : 0) + line.amountEur,
-          });
-        } else if (!map.has(stId)) {
-          map.set(stId, {
-            sign: line.impactSign,
-            active: false,
-            amount: line.amountEur,
+            netAmount: signed,
+            lineCount: 1,
+            active: true,
+            ledgerTag: focusedLine.ledger,
           });
         }
       }
+      return map;
     }
-    void activeLines;
+
+    for (const line of activeScenario.journalLines) {
+      const matchesLedger =
+        statementLedger === '0L'
+          ? line.ledger === '0L+Z1' || line.ledger === '0L'
+          : line.ledger === '0L+Z1' || line.ledger === 'Z1';
+      if (!matchesLedger) continue;
+
+      const signed = line.impactSign === '+' ? line.amountEur : -line.amountEur;
+      for (const stId of line.mappedStatementIds) {
+        const prev = map.get(stId);
+        map.set(stId, {
+          netAmount: (prev ? prev.netAmount : 0) + signed,
+          lineCount: (prev ? prev.lineCount : 0) + 1,
+          active: false,
+        });
+      }
+    }
     return map;
-  }, [activeScenario, selectedLineId]);
+  }, [activeScenario, selectedLineId, statementLedger]);
 
   const spLines = STATEMENT_SCHEMA.filter((s) => s.statement === 'SP');
   const ceLines = STATEMENT_SCHEMA.filter((s) => s.statement === 'CE');
@@ -116,11 +136,11 @@ export function ScenarioSimulator({
       const cashIvaCollected = retailPostDiscount * 0.1;
 
       // Average Receivable Balance (Working Capital tied up)
+      const totalInvoiced = dpcGrossRev + retailPostDiscount * 1.1;
       const dpcAr = (dpcGrossRev / 365) * dsoAsl;
       const retailAr = ((retailPostDiscount * 1.1) / 365) * dsoGrossista;
       const totalAr = dpcAr + retailAr;
-      const blendedDso =
-        totalNetRev > 0 ? (dpcPct / 100) * dsoAsl + (1 - dpcPct / 100) * dsoGrossista : 0;
+      const blendedDso = totalInvoiced > 0 ? totalAr / (totalInvoiced / 365) : 0;
 
       return {
         dpcNetRev,
@@ -369,10 +389,17 @@ export function ScenarioSimulator({
                     {activeScenario.journalLines.map((line) => {
                       const selected = selectedLineId === line.id;
                       const isDare = line.side === 'DARE';
+                      const matchesActiveLedger =
+                        statementLedger === '0L'
+                          ? line.ledger === '0L+Z1' || line.ledger === '0L'
+                          : line.ledger === '0L+Z1' || line.ledger === 'Z1';
                       return (
                         <tr
                           key={line.id}
                           className={`ledger-row-clickable ${selected ? 'ledger-row-selected' : ''}`}
+                          style={{
+                            opacity: !selectedLineId && !matchesActiveLedger ? 0.58 : 1,
+                          }}
                           onClick={() => setSelectedLineId(selected ? null : line.id)}
                         >
                           <td>
@@ -430,20 +457,61 @@ export function ScenarioSimulator({
 
             {/* Right: Live Highlighted SP & CE Statements */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+              <div
+                className="card-subtle"
+                style={{
+                  padding: '9px 12px',
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 8,
+                }}
+              >
+                <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--ink-secondary)' }}>
+                  右侧报表统计口径 · Bilancio View:
+                </span>
+                <div className="lang-segmented">
+                  <button
+                    type="button"
+                    id="mapper-ledger-0L"
+                    className={statementLedger === '0L' ? 'active' : ''}
+                    onClick={() => setStatementLedger('0L')}
+                  >
+                    0L 意大利法定 (OIC)
+                  </button>
+                  <button
+                    type="button"
+                    id="mapper-ledger-Z1"
+                    className={statementLedger === 'Z1' ? 'active' : ''}
+                    onClick={() => setStatementLedger('Z1')}
+                  >
+                    Z1 集团合并 (IFRS)
+                  </button>
+                </div>
+              </div>
+
               <div className="card" style={{ padding: 14 }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
                   <h3 style={{ fontSize: 15 }}>资产负债表 · Stato Patrimoniale (art. 2424)</h3>
                   <span className="mono" style={{ fontSize: 11, color: 'var(--ink-muted)' }}>
-                    0L 法定格式
+                    {statementLedger === '0L' ? '0L 法定格式净影响' : 'Z1 IFRS 调整视角'}
                   </span>
                 </div>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
                   {spLines.map((row) => {
                     const hit = impactMap.get(row.id);
+                    const impactClass = hit
+                      ? Math.round(hit.netAmount) === 0
+                        ? 'impact-neutral'
+                        : hit.netAmount > 0
+                          ? 'impact-pos'
+                          : 'impact-neg'
+                      : '';
                     const cls = [
                       'statement-row',
                       row.isSubtotal ? 'subtotal' : '',
-                      hit ? (hit.sign === '+' ? 'impact-pos' : 'impact-neg') : '',
+                      impactClass,
                       hit?.active ? 'impact-active' : '',
                     ]
                       .filter(Boolean)
@@ -458,8 +526,10 @@ export function ScenarioSimulator({
                         </div>
                         {hit && (
                           <span className="mono" style={{ fontWeight: 700, whiteSpace: 'nowrap', fontSize: 12 }}>
-                            {hit.sign}
-                            {formatEur(hit.amount)}
+                            {Math.round(hit.netAmount) === 0
+                              ? '±0 € (对冲归零)'
+                              : formatSignedEur(hit.netAmount)}
+                            {hit.ledgerTag ? ` · ${hit.ledgerTag}` : ''}
                           </span>
                         )}
                       </div>
@@ -472,16 +542,23 @@ export function ScenarioSimulator({
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
                   <h3 style={{ fontSize: 15 }}>法定损益表 · Conto Economico (art. 2425)</h3>
                   <span className="mono" style={{ fontSize: 11, color: 'var(--ink-muted)' }}>
-                    按性质列报
+                    {statementLedger === '0L' ? '0L 按性质列报' : 'Z1 调整口径'}
                   </span>
                 </div>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
                   {ceLines.map((row) => {
                     const hit = impactMap.get(row.id);
+                    const impactClass = hit
+                      ? Math.round(hit.netAmount) === 0
+                        ? 'impact-neutral'
+                        : hit.netAmount > 0
+                          ? 'impact-pos'
+                          : 'impact-neg'
+                      : '';
                     const cls = [
                       'statement-row',
                       row.isSubtotal ? 'subtotal' : '',
-                      hit ? (hit.sign === '+' ? 'impact-pos' : 'impact-neg') : '',
+                      impactClass,
                       hit?.active ? 'impact-active' : '',
                     ]
                       .filter(Boolean)
@@ -496,8 +573,10 @@ export function ScenarioSimulator({
                         </div>
                         {hit && (
                           <span className="mono" style={{ fontWeight: 700, whiteSpace: 'nowrap', fontSize: 12 }}>
-                            {hit.sign}
-                            {formatEur(hit.amount)}
+                            {Math.round(hit.netAmount) === 0
+                              ? '±0 € (对冲归零)'
+                              : formatSignedEur(hit.netAmount)}
+                            {hit.ledgerTag ? ` · ${hit.ledgerTag}` : ''}
                           </span>
                         )}
                       </div>
@@ -780,7 +859,7 @@ export function ScenarioSimulator({
                               : 'var(--accent-debit)',
                         }}
                       >
-                        {formatEur(simCalc.target.totalNetRev - simCalc.current.totalNetRev)}
+                        {formatSignedEur(simCalc.target.totalNetRev - simCalc.current.totalNetRev)}
                       </td>
                     </tr>
 
@@ -797,8 +876,18 @@ export function ScenarioSimulator({
                       <td className="num" style={{ textAlign: 'right' }}>
                         {formatEur(simCalc.target.totalPayback)}
                       </td>
-                      <td className="num" style={{ textAlign: 'right', fontWeight: 700, color: 'var(--accent-credit)' }}>
-                        {formatEur(simCalc.target.totalPayback - simCalc.current.totalPayback)}
+                      <td
+                        className="num"
+                        style={{
+                          textAlign: 'right',
+                          fontWeight: 700,
+                          color:
+                            simCalc.target.totalPayback <= simCalc.current.totalPayback
+                              ? 'var(--accent-credit)'
+                              : 'var(--accent-debit)',
+                        }}
+                      >
+                        {formatSignedEur(simCalc.target.totalPayback - simCalc.current.totalPayback)}
                       </td>
                     </tr>
 
@@ -827,7 +916,7 @@ export function ScenarioSimulator({
                               : 'var(--accent-debit)',
                         }}
                       >
-                        {formatEur(simCalc.target.grossMargin - simCalc.current.grossMargin)}
+                        {formatSignedEur(simCalc.target.grossMargin - simCalc.current.grossMargin)}
                       </td>
                     </tr>
 
@@ -844,8 +933,20 @@ export function ScenarioSimulator({
                       <td className="num" style={{ textAlign: 'right' }}>
                         {formatEur(simCalc.target.cashIvaCollected)}
                       </td>
-                      <td className="num" style={{ textAlign: 'right', fontWeight: 700, color: 'var(--accent-credit)' }}>
-                        +{formatEur(simCalc.target.cashIvaCollected - simCalc.current.cashIvaCollected)}
+                      <td
+                        className="num"
+                        style={{
+                          textAlign: 'right',
+                          fontWeight: 700,
+                          color:
+                            simCalc.target.cashIvaCollected >= simCalc.current.cashIvaCollected
+                              ? 'var(--accent-credit)'
+                              : 'var(--accent-debit)',
+                        }}
+                      >
+                        {formatSignedEur(
+                          simCalc.target.cashIvaCollected - simCalc.current.cashIvaCollected
+                        )}
                       </td>
                     </tr>
 
@@ -863,8 +964,18 @@ export function ScenarioSimulator({
                       <td className="num" style={{ textAlign: 'right' }}>
                         {formatEur(simCalc.target.totalAr)}
                       </td>
-                      <td className="num" style={{ textAlign: 'right', fontWeight: 700 }}>
-                        {formatEur(simCalc.target.totalAr - simCalc.current.totalAr)}
+                      <td
+                        className="num"
+                        style={{
+                          textAlign: 'right',
+                          fontWeight: 700,
+                          color:
+                            simCalc.target.totalAr <= simCalc.current.totalAr
+                              ? 'var(--accent-credit)'
+                              : 'var(--accent-debit)',
+                        }}
+                      >
+                        {formatSignedEur(simCalc.target.totalAr - simCalc.current.totalAr)}
                       </td>
                     </tr>
                   </tbody>

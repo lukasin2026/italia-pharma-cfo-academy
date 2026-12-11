@@ -1,25 +1,124 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AppShell } from './components/AppShell';
 import { CurriculumView } from './components/CurriculumView';
 import { GeminiTutorDrawer } from './components/GeminiTutorDrawer';
+import { LoginGate } from './components/LoginGate';
 import { OverviewDashboard } from './components/OverviewDashboard';
 import { ScenarioSimulator } from './components/ScenarioSimulator';
 import { SettingsModal } from './components/SettingsModal';
+import type { SettingsTab } from './components/SettingsModal';
 import { WorkbenchView } from './components/WorkbenchView';
 import { BUSINESS_SCENARIOS } from './data/businessScenarios';
 import { CURRICULUM_MODULES } from './data/curriculumModules';
-import { loadUserState, saveUserState } from './services/storageService';
+import { CLOSE_CHECKLIST_TASKS, ANOMALY_CASES } from './data/monthlyCloseData';
+import {
+  applyPairingHashIfPresent,
+  detectDeviceLabel,
+  pullFromDrive,
+  pushToDrive,
+  triggerLoginSync,
+} from './services/driveSyncService';
+import type { LessonCatalogItem } from './services/driveSyncService';
+import {
+  isSessionUnlocked,
+  loadUserState,
+  lockSession,
+  mergeUserStates,
+  saveUserState,
+  unlockSession,
+  verifyAuthPin,
+} from './services/storageService';
 import type {
   GeminiMessage,
   GeminiSettings,
   LanguageMode,
+  LearningActivityEvent,
+  LearningEventType,
   NavTab,
+  SyncRuntimeStatus,
   UserState,
   WorkbenchTab,
 } from './types/finance';
 
+const LESSON_CATALOG: LessonCatalogItem[] = CURRICULUM_MODULES.flatMap((mod) =>
+  mod.lessons.map((les) => ({
+    id: les.id,
+    code: les.code,
+    titleZh: les.title.zh,
+  }))
+);
+
+const TOTAL_LESSONS = Math.max(1, LESSON_CATALOG.length);
+
+function computeCompletionPct(completedIds: string[]): number {
+  return Math.round((completedIds.length / TOTAL_LESSONS) * 100);
+}
+
+function makeActivityEvent(
+  type: LearningEventType,
+  detail: string,
+  completedIds: string[]
+): LearningActivityEvent {
+  return {
+    id: `ev-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    timestamp: new Date().toISOString(),
+    type,
+    detail,
+    device: detectDeviceLabel(),
+    completionPct: computeCompletionPct(completedIds),
+  };
+}
+
+function buildInitialSyncStatus(state: UserState): SyncRuntimeStatus {
+  if (!state.geminiSettings.gasUrl.trim()) {
+    return {
+      code: 'unconfigured',
+      message: '本地已追踪 · 绑定云盘同步',
+      lastSyncedAt: state.lastSyncedAt,
+      pendingCount: 0,
+    };
+  }
+  if (state.lastSyncedAt) {
+    const hhmm = new Date(state.lastSyncedAt).toLocaleTimeString([], {
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+    return {
+      code: 'synced',
+      message: `云盘已同步 ${hhmm}`,
+      lastSyncedAt: state.lastSyncedAt,
+      pendingCount: 0,
+    };
+  }
+  return {
+    code: 'idle',
+    message: '云盘待同步 · 点此同步',
+    pendingCount: 0,
+  };
+}
+
 export function App() {
-  const [userState, setUserState] = useState<UserState>(() => loadUserState());
+  const [bootstrap] = useState(() => {
+    const loaded = loadUserState();
+    const pairing = applyPairingHashIfPresent(loaded.geminiSettings);
+    const initialUserState: UserState = pairing.updated
+      ? {
+          ...loaded,
+          geminiSettings: pairing.settings,
+          updatedAt: new Date().toISOString(),
+        }
+      : loaded;
+    if (pairing.updated) {
+      saveUserState(initialUserState);
+    }
+    return {
+      initialUserState,
+      pairingApplied: pairing.updated,
+    };
+  });
+
+  const [userState, setUserState] = useState<UserState>(bootstrap.initialUserState);
+  const [isUnlocked, setIsUnlocked] = useState<boolean>(() => isSessionUnlocked());
   const [activeTab, setActiveTab] = useState<NavTab>('overview');
   const [selectedModuleId, setSelectedModuleId] = useState<string>(CURRICULUM_MODULES[0].id);
   const [selectedLessonId, setSelectedLessonId] = useState<string>(
@@ -31,10 +130,20 @@ export function App() {
     typeof window !== 'undefined' ? window.innerWidth >= 1240 : false
   );
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
+  const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab>('gemini');
   const [tutorDraft, setTutorDraft] = useState<string>('');
+  const [syncStatus, setSyncStatus] = useState<SyncRuntimeStatus>(() =>
+    buildInitialSyncStatus(bootstrap.initialUserState)
+  );
 
-  // Persist userState and apply theme attribute
+  const latestStateRef = useRef<UserState>(bootstrap.initialUserState);
+  const pendingEventsRef = useRef<LearningActivityEvent[]>([]);
+  const syncTimerRef = useRef<number | null>(null);
+  const loginTriggerFiredRef = useRef<boolean>(false);
+
+  // Persist userState, keep ref synchronized, and apply theme attribute
   useEffect(() => {
+    latestStateRef.current = userState;
     saveUserState(userState);
     document.documentElement.setAttribute('data-theme', userState.theme);
   }, [userState]);
@@ -48,13 +157,221 @@ export function App() {
     return () => mq.removeEventListener('change', onChange);
   }, []);
 
-  const totalLessons = useMemo(
-    () => CURRICULUM_MODULES.reduce((acc, m) => acc + m.lessons.length, 0),
-    []
+  const flushDriveSync = useCallback(async (keepalive = false) => {
+    const current = latestStateRef.current;
+    if (!current.geminiSettings.gasUrl.trim()) {
+      setSyncStatus({
+        code: 'unconfigured',
+        message: '本地已追踪 · 绑定云盘同步',
+        lastSyncedAt: current.lastSyncedAt,
+        pendingCount: pendingEventsRef.current.length,
+      });
+      return;
+    }
+
+    const batch = [...pendingEventsRef.current];
+    pendingEventsRef.current = [];
+    setSyncStatus((prev) => ({
+      ...prev,
+      code: 'syncing',
+      message: '正在同步至云盘...',
+      pendingCount: 0,
+    }));
+
+    try {
+      const updatedAt = await pushToDrive(current, batch, LESSON_CATALOG, { keepalive });
+      setUserState((prev) => ({ ...prev, lastSyncedAt: updatedAt }));
+      const hhmm = new Date(updatedAt).toLocaleTimeString([], {
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+      setSyncStatus({
+        code: 'synced',
+        message: `云盘已同步 ${hhmm}`,
+        lastSyncedAt: updatedAt,
+        pendingCount: 0,
+      });
+    } catch (err) {
+      pendingEventsRef.current = [...batch, ...pendingEventsRef.current].slice(0, 100);
+      setSyncStatus({
+        code: 'error',
+        message: '暂存本地 · 待重连云盘',
+        lastSyncedAt: current.lastSyncedAt,
+        pendingCount: pendingEventsRef.current.length,
+      });
+      if (!keepalive) {
+        throw err;
+      }
+    }
+  }, []);
+
+  const scheduleRealtimeSync = useCallback(
+    (event: LearningActivityEvent) => {
+      pendingEventsRef.current = [event, ...pendingEventsRef.current].slice(0, 100);
+      const settings = latestStateRef.current.geminiSettings;
+      if (!settings.gasUrl.trim()) {
+        setSyncStatus({
+          code: 'unconfigured',
+          message: '本地已追踪 · 绑定云盘同步',
+          lastSyncedAt: latestStateRef.current.lastSyncedAt,
+          pendingCount: pendingEventsRef.current.length,
+        });
+        return;
+      }
+      if (settings.autoSyncEnabled === false) {
+        setSyncStatus((prev) => ({
+          ...prev,
+          code: 'pending',
+          message: '自动同步已关闭 · 点此手动上传',
+          pendingCount: pendingEventsRef.current.length,
+        }));
+        return;
+      }
+
+      setSyncStatus((prev) => ({
+        ...prev,
+        code: 'pending',
+        message: '待上传 · 正在实时保存...',
+        pendingCount: pendingEventsRef.current.length,
+      }));
+
+      if (syncTimerRef.current !== null) {
+        window.clearTimeout(syncTimerRef.current);
+      }
+      syncTimerRef.current = window.setTimeout(() => {
+        syncTimerRef.current = null;
+        void flushDriveSync(false).catch(() => undefined);
+      }, 1800);
+    },
+    [flushDriveSync]
   );
+
+  const commitTrackedChange = useCallback(
+    (
+      updater: (prev: UserState) => UserState,
+      eventType: LearningEventType,
+      detail: string
+    ) => {
+      const baseNext = updater(latestStateRef.current);
+      const event = makeActivityEvent(eventType, detail, baseNext.completedLessonIds);
+      const nextWithEvent: UserState = {
+        ...baseNext,
+        activityLog: [event, ...(baseNext.activityLog || [])].slice(0, 100),
+        updatedAt: event.timestamp,
+      };
+      latestStateRef.current = nextWithEvent;
+      setUserState(nextWithEvent);
+      scheduleRealtimeSync(event);
+    },
+    [scheduleRealtimeSync]
+  );
+
+  const fireLoginSyncTrigger = useCallback((reasonDetail: string) => {
+    const current = latestStateRef.current;
+    const loginEvent = makeActivityEvent('login', reasonDetail, current.completedLessonIds);
+    const localWithLogin: UserState = {
+      ...current,
+      activityLog: [loginEvent, ...(current.activityLog || [])].slice(0, 100),
+      updatedAt: loginEvent.timestamp,
+    };
+    latestStateRef.current = localWithLogin;
+    setUserState(localWithLogin);
+
+    const { gasUrl, autoSyncEnabled } = localWithLogin.geminiSettings;
+    if (!gasUrl.trim()) {
+      setSyncStatus({
+        code: 'unconfigured',
+        message: '登录已记录 · 绑定云盘同步',
+        lastSyncedAt: localWithLogin.lastSyncedAt,
+        pendingCount: 0,
+      });
+      return;
+    }
+    if (autoSyncEnabled === false) {
+      return;
+    }
+
+    setSyncStatus({
+      code: 'syncing',
+      message: '登录触发云同步中...',
+      lastSyncedAt: localWithLogin.lastSyncedAt,
+      pendingCount: 0,
+    });
+
+    void triggerLoginSync(localWithLogin, loginEvent, LESSON_CATALOG)
+      .then((res) => {
+        latestStateRef.current = res.mergedState;
+        setUserState(res.mergedState);
+        pendingEventsRef.current = pendingEventsRef.current.filter((e) => e.id !== loginEvent.id);
+        const hhmm = new Date(res.updatedAt).toLocaleTimeString([], {
+          hour: '2-digit',
+          minute: '2-digit',
+        });
+        setSyncStatus({
+          code: 'synced',
+          message: `云盘已同步 ${hhmm}`,
+          lastSyncedAt: res.updatedAt,
+          pendingCount: 0,
+        });
+      })
+      .catch(() => {
+        pendingEventsRef.current = [loginEvent, ...pendingEventsRef.current].slice(0, 100);
+        setSyncStatus({
+          code: 'error',
+          message: '登录暂存本地 · 待重连云盘',
+          lastSyncedAt: localWithLogin.lastSyncedAt,
+          pendingCount: pendingEventsRef.current.length,
+        });
+      });
+  }, []);
+
+  // Auto-fire login sync trigger when entering directly on a 7-day trusted device
+  useEffect(() => {
+    if (isUnlocked && !loginTriggerFiredRef.current) {
+      loginTriggerFiredRef.current = true;
+      const timer = window.setTimeout(() => {
+        fireLoginSyncTrigger('打开应用（设备已记忆免密）并检查云盘同步');
+      }, 150);
+      return () => window.clearTimeout(timer);
+    }
+    return undefined;
+  }, [isUnlocked, fireLoginSyncTrigger]);
+
+  // Flush unsaved progress on reconnect, tab hide, or page unload
+  useEffect(() => {
+    const onOnline = () => {
+      if (pendingEventsRef.current.length > 0 && latestStateRef.current.geminiSettings.gasUrl.trim()) {
+        void flushDriveSync(false).catch(() => undefined);
+      }
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        if (pendingEventsRef.current.length > 0 && latestStateRef.current.geminiSettings.gasUrl.trim()) {
+          void flushDriveSync(true);
+        }
+      }
+    };
+    const onPageHide = () => {
+      if (pendingEventsRef.current.length > 0 && latestStateRef.current.geminiSettings.gasUrl.trim()) {
+        void flushDriveSync(true);
+      }
+    };
+    window.addEventListener('online', onOnline);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('pagehide', onPageHide);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('pagehide', onPageHide);
+      if (syncTimerRef.current !== null) {
+        window.clearTimeout(syncTimerRef.current);
+      }
+    };
+  }, [flushDriveSync]);
+
   const completionPct = useMemo(
-    () => Math.round((userState.completedLessonIds.length / Math.max(1, totalLessons)) * 100),
-    [userState.completedLessonIds.length, totalLessons]
+    () => computeCompletionPct(userState.completedLessonIds),
+    [userState.completedLessonIds]
   );
 
   // Build active screen context for Gemini Tutor
@@ -110,6 +427,32 @@ export function App() {
     };
   }, [activeTab, selectedModuleId, selectedLessonId, selectedScenarioId, workbenchSubTab]);
 
+  const handleOpenSettings = (tab?: SettingsTab) => {
+    setSettingsInitialTab(tab || 'gemini');
+    setSettingsOpen(true);
+  };
+
+  const handleUnlockAttempt = (pinInput: string, rememberDevice: boolean): boolean => {
+    if (!verifyAuthPin(pinInput, latestStateRef.current.authPin)) {
+      return false;
+    }
+    unlockSession(rememberDevice);
+    loginTriggerFiredRef.current = true;
+    setIsUnlocked(true);
+    fireLoginSyncTrigger('密码验证登录并触发学习进度同步');
+    return true;
+  };
+
+  const handleLockApp = () => {
+    if (pendingEventsRef.current.length > 0 && latestStateRef.current.geminiSettings.gasUrl.trim()) {
+      void flushDriveSync(true);
+    }
+    lockSession();
+    loginTriggerFiredRef.current = false;
+    setSettingsOpen(false);
+    setIsUnlocked(false);
+  };
+
   const handleOpenModule = (moduleId: string, lessonId?: string) => {
     const mod = CURRICULUM_MODULES.find((m) => m.id === moduleId) || CURRICULUM_MODULES[0];
     setSelectedModuleId(mod.id);
@@ -128,48 +471,71 @@ export function App() {
   }, []);
 
   const handleToggleLessonComplete = (lessonId: string) => {
-    setUserState((prev) => {
-      const exists = prev.completedLessonIds.includes(lessonId);
-      return {
+    const lesMeta = LESSON_CATALOG.find((l) => l.id === lessonId);
+    const label = lesMeta ? `${lesMeta.code} ${lesMeta.titleZh}` : lessonId;
+    const currentlyDone = latestStateRef.current.completedLessonIds.includes(lessonId);
+    commitTrackedChange(
+      (prev) => ({
         ...prev,
-        completedLessonIds: exists
+        completedLessonIds: currentlyDone
           ? prev.completedLessonIds.filter((id) => id !== lessonId)
           : [...prev.completedLessonIds, lessonId],
-      };
-    });
+      }),
+      currentlyDone ? 'lesson_uncomplete' : 'lesson_complete',
+      currentlyDone ? `取消完成课程：${label}` : `完成课程打卡：${label}`
+    );
   };
 
   const handleAnswerQuiz = (quizId: string, optionIndex: number) => {
-    setUserState((prev) => ({
-      ...prev,
-      quizAnswers: { ...prev.quizAnswers, [quizId]: optionIndex },
-    }));
+    commitTrackedChange(
+      (prev) => ({
+        ...prev,
+        quizAnswers: { ...prev.quizAnswers, [quizId]: optionIndex },
+      }),
+      'quiz_answer',
+      `完成情景自测题：${quizId} (选项 ${String.fromCharCode(65 + optionIndex)})`
+    );
   };
 
   const handleToggleCloseTask = (taskId: string) => {
-    setUserState((prev) => {
-      const exists = prev.checkedCloseTasks.includes(taskId);
-      return {
+    const task = CLOSE_CHECKLIST_TASKS.find((t) => t.id === taskId);
+    const label = task ? `${task.daySlot} ${task.title.zh}` : taskId;
+    const exists = latestStateRef.current.checkedCloseTasks.includes(taskId);
+    commitTrackedChange(
+      (prev) => ({
         ...prev,
         checkedCloseTasks: exists
           ? prev.checkedCloseTasks.filter((id) => id !== taskId)
           : [...prev.checkedCloseTasks, taskId],
-      };
-    });
+      }),
+      'close_task',
+      exists ? `取消月结检查：${label}` : `完成月结检查：${label}`
+    );
   };
 
   const handleSolveAnomaly = (caseId: string, optionIdx: number) => {
-    setUserState((prev) => ({
-      ...prev,
-      solvedAnomalies: { ...prev.solvedAnomalies, [caseId]: optionIdx },
-    }));
+    const c = ANOMALY_CASES.find((item) => item.id === caseId);
+    commitTrackedChange(
+      (prev) => ({
+        ...prev,
+        solvedAnomalies: { ...prev.solvedAnomalies, [caseId]: optionIdx },
+      }),
+      'anomaly_solved',
+      `完成月结异动演练：${c ? c.title.zh : caseId}`
+    );
   };
 
   const handleUpdateSettings = (patch: Partial<GeminiSettings>) => {
-    setUserState((prev) => ({
-      ...prev,
-      geminiSettings: { ...prev.geminiSettings, ...patch },
-    }));
+    const current = latestStateRef.current;
+    const next: UserState = {
+      ...current,
+      geminiSettings: { ...current.geminiSettings, ...patch },
+    };
+    latestStateRef.current = next;
+    setUserState(next);
+    if (patch.gasUrl !== undefined) {
+      setSyncStatus(buildInitialSyncStatus(next));
+    }
   };
 
   const handleAppendMessages = (msgs: GeminiMessage[]) => {
@@ -180,25 +546,86 @@ export function App() {
   };
 
   const handleSaveNote = (question: string, answer: string, contextLabel: string) => {
-    setUserState((prev) => ({
-      ...prev,
-      savedNotes: [
-        {
-          id: `note-${Date.now()}`,
-          title: question.slice(0, 60),
-          question,
-          answer,
-          contextLabel,
-          createdAt: new Date().toISOString(),
-        },
-        ...prev.savedNotes,
-      ],
-    }));
+    commitTrackedChange(
+      (prev) => ({
+        ...prev,
+        savedNotes: [
+          {
+            id: `note-${Date.now()}`,
+            title: question.slice(0, 60),
+            question,
+            answer,
+            contextLabel,
+            createdAt: new Date().toISOString(),
+          },
+          ...prev.savedNotes,
+        ],
+      }),
+      'note_saved',
+      `收藏 Gemini 笔记：${question.slice(0, 28)}`
+    );
+  };
+
+  const handleTriggerManualSync = async () => {
+    const manualEvent = makeActivityEvent(
+      'manual_sync',
+      '手动触发双向云盘同步',
+      latestStateRef.current.completedLessonIds
+    );
+    const updated: UserState = {
+      ...latestStateRef.current,
+      activityLog: [manualEvent, ...(latestStateRef.current.activityLog || [])].slice(0, 100),
+      updatedAt: manualEvent.timestamp,
+    };
+    latestStateRef.current = updated;
+    setUserState(updated);
+    pendingEventsRef.current = [manualEvent, ...pendingEventsRef.current];
+    await flushDriveSync(false);
+  };
+
+  const handleTriggerPullMerge = async () => {
+    const current = latestStateRef.current;
+    const pulled = await pullFromDrive(current);
+    if (!pulled.state) {
+      throw new Error('云端尚未创建档案记录，请先点击“立即上传同步”。');
+    }
+    const merged = mergeUserStates(current, pulled.state, pulled.updatedAt);
+    latestStateRef.current = merged;
+    setUserState(merged);
+    if (merged.lastSyncedAt) {
+      const hhmm = new Date(merged.lastSyncedAt).toLocaleTimeString([], {
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+      setSyncStatus({
+        code: 'synced',
+        message: `云盘已同步 ${hhmm}`,
+        lastSyncedAt: merged.lastSyncedAt,
+        pendingCount: pendingEventsRef.current.length,
+      });
+    }
   };
 
   const hasApiKey = Boolean(
     userState.geminiSettings.apiKey.trim() || userState.geminiSettings.gasUrl.trim()
   );
+
+  if (!isUnlocked) {
+    return (
+      <LoginGate
+        theme={userState.theme}
+        onThemeToggle={() =>
+          setUserState((prev) => ({
+            ...prev,
+            theme: prev.theme === 'light' ? 'dark' : 'light',
+          }))
+        }
+        pairingApplied={bootstrap.pairingApplied}
+        hasDriveSyncConfigured={Boolean(userState.geminiSettings.gasUrl.trim())}
+        onUnlock={handleUnlockAttempt}
+      />
+    );
+  }
 
   return (
     <>
@@ -218,7 +645,10 @@ export function App() {
         }
         tutorOpen={tutorOpen}
         onToggleTutor={() => setTutorOpen((o) => !o)}
-        onOpenSettings={() => setSettingsOpen(true)}
+        onOpenSettings={handleOpenSettings}
+        onTriggerManualSync={() => void handleTriggerManualSync().catch(() => undefined)}
+        onLockApp={handleLockApp}
+        syncStatus={syncStatus}
         completionPct={completionPct}
         hasApiKey={hasApiKey}
         tutorPanel={
@@ -234,7 +664,7 @@ export function App() {
             onAppendMessages={handleAppendMessages}
             onClearHistory={() => setUserState((prev) => ({ ...prev, chatHistory: [] }))}
             onSaveNote={handleSaveNote}
-            onOpenSettings={() => setSettingsOpen(true)}
+            onOpenSettings={() => handleOpenSettings('gemini')}
             draft={tutorDraft}
             onDraftChange={setTutorDraft}
           />
@@ -289,28 +719,57 @@ export function App() {
         )}
       </AppShell>
 
-      <SettingsModal
-        open={settingsOpen}
-        onClose={() => setSettingsOpen(false)}
-        userState={userState}
-        onUpdateSettings={handleUpdateSettings}
-        onReplaceUserState={setUserState}
-        onDeleteNote={(noteId) =>
-          setUserState((prev) => ({
-            ...prev,
-            savedNotes: prev.savedNotes.filter((n) => n.id !== noteId),
-          }))
-        }
-        onResetProgress={() =>
-          setUserState((prev) => ({
-            ...prev,
-            completedLessonIds: [],
-            quizAnswers: {},
-            checkedCloseTasks: [],
-            solvedAnomalies: {},
-          }))
-        }
-      />
+      {settingsOpen && (
+        <SettingsModal
+          key={settingsInitialTab}
+          open={settingsOpen}
+          initialTab={settingsInitialTab}
+          onClose={() => setSettingsOpen(false)}
+          userState={userState}
+          syncStatus={syncStatus}
+          onUpdateSettings={handleUpdateSettings}
+          onReplaceUserState={(next) => {
+            latestStateRef.current = next;
+            setUserState(next);
+            scheduleRealtimeSync(
+              makeActivityEvent('manual_sync', '导入备份恢复学习进度', next.completedLessonIds)
+            );
+          }}
+          onTriggerSyncPush={handleTriggerManualSync}
+          onTriggerSyncPull={handleTriggerPullMerge}
+          onUpdatePin={(newPin) => {
+            setUserState((prev) => ({
+              ...prev,
+              authPin: newPin,
+              updatedAt: new Date().toISOString(),
+            }));
+          }}
+          onLockApp={handleLockApp}
+          onDeleteNote={(noteId) =>
+            commitTrackedChange(
+              (prev) => ({
+                ...prev,
+                savedNotes: prev.savedNotes.filter((n) => n.id !== noteId),
+              }),
+              'note_deleted',
+              `删除收藏笔记 (${noteId})`
+            )
+          }
+          onResetProgress={() =>
+            commitTrackedChange(
+              (prev) => ({
+                ...prev,
+                completedLessonIds: [],
+                quizAnswers: {},
+                checkedCloseTasks: [],
+                solvedAnomalies: {},
+              }),
+              'progress_reset',
+              '重置全部课程打卡、自测与月结勾选'
+            )
+          }
+        />
+      )}
     </>
   );
 }

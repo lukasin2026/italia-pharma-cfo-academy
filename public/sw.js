@@ -1,4 +1,4 @@
-const CACHE_NAME = 'cfo-italia-v4';
+const CACHE_NAME = 'cfo-italia-v5';
 const APP_SHELL = ['./', './index.html', './manifest.webmanifest', './favicon.svg'];
 
 self.addEventListener('install', (event) => {

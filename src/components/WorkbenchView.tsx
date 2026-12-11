@@ -43,6 +43,7 @@ const MONTHS = [
   { num: 5, label: '5月' },
   { num: 6, label: '6月' },
   { num: 7, label: '7月' },
+  { num: 8, label: '8月' },
   { num: 9, label: '9月' },
   { num: 10, label: '10月' },
   { num: 11, label: '11月' },
@@ -77,18 +78,23 @@ export function WorkbenchView({
         item.topic.zh.toLowerCase().includes(q) ||
         item.topic.it.toLowerCase().includes(q) ||
         item.oic0L.zh.toLowerCase().includes(q) ||
+        item.oic0L.it.toLowerCase().includes(q) ||
         item.taxRule.zh.toLowerCase().includes(q) ||
-        item.ifrsZ1.zh.toLowerCase().includes(q)
+        item.taxRule.it.toLowerCase().includes(q) ||
+        item.ifrsZ1.zh.toLowerCase().includes(q) ||
+        item.ifrsZ1.it.toLowerCase().includes(q) ||
+        item.dtaImpact.toLowerCase().includes(q) ||
+        item.sapConfigTip.toLowerCase().includes(q)
       );
     });
   }, [gaapSearch, gaapCat]);
 
   const filteredCalendar = useMemo(() => {
     return TAX_CALENDAR_ITEMS.filter((item) => {
-      if (calMonth !== 0 && item.month !== calMonth) return false;
+      if (calMonth !== 0 && item.month !== calMonth && !item.recurringMonthly) return false;
       if (calCat !== 'all' && item.category !== calCat) return false;
       return true;
-    });
+    }).sort((a, b) => a.month - b.month);
   }, [calMonth, calCat]);
 
   const filteredGlossary = useMemo(() => {
@@ -99,7 +105,8 @@ export function WorkbenchView({
       return (
         g.itTerm.toLowerCase().includes(q) ||
         g.zhTerm.toLowerCase().includes(q) ||
-        g.explanationZh.toLowerCase().includes(q)
+        g.explanationZh.toLowerCase().includes(q) ||
+        g.explanationIt.toLowerCase().includes(q)
       );
     });
   }, [glossarySearch, glossaryCat]);
@@ -301,6 +308,22 @@ export function WorkbenchView({
                 </div>
               </article>
             ))}
+            {filteredGaap.length === 0 && (
+              <div className="card empty-state-card">
+                <div style={{ fontSize: 13.5, fontWeight: 600 }}>未找到匹配的准则差异条目</div>
+                <button
+                  type="button"
+                  id="btn-reset-gaap-filter"
+                  className="btn btn-sm"
+                  onClick={() => {
+                    setGaapSearch('');
+                    setGaapCat('all');
+                  }}
+                >
+                  重置搜索与分类筛选
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -365,6 +388,9 @@ export function WorkbenchView({
                 >
                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
                     <span className="tag tag-navy mono">{item.dayLabel}</span>
+                    {item.recurringMonthly && (
+                      <span className="tag tag-credit">每月循环</span>
+                    )}
                     <span className={`tag ${item.riskLevel === 'high' ? 'tag-debit' : 'tag-tax'}`}>
                       {item.riskLevel === 'high' ? '高风险红线' : '常规监管节点'}
                     </span>
@@ -391,6 +417,22 @@ export function WorkbenchView({
                 </div>
               </div>
             ))}
+            {filteredCalendar.length === 0 && (
+              <div className="card empty-state-card">
+                <div style={{ fontSize: 13.5, fontWeight: 600 }}>该月与税种筛选下暂无专项节点</div>
+                <button
+                  type="button"
+                  id="btn-reset-calendar-filter"
+                  className="btn btn-sm"
+                  onClick={() => {
+                    setCalMonth(0);
+                    setCalCat('all');
+                  }}
+                >
+                  重置日历筛选（查看全年）
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -739,6 +781,22 @@ export function WorkbenchView({
                 </div>
               ))}
             </div>
+            {filteredGlossary.length === 0 && (
+              <div className="empty-state-card" style={{ paddingTop: 18 }}>
+                <div style={{ fontSize: 13.5, fontWeight: 600 }}>未找到匹配的术语词条</div>
+                <button
+                  type="button"
+                  id="btn-reset-glossary-filter"
+                  className="btn btn-sm"
+                  onClick={() => {
+                    setGlossarySearch('');
+                    setGlossaryCat('all');
+                  }}
+                >
+                  重置词典搜索与分类
+                </button>
+              </div>
+            )}
           </section>
         </div>
       )}

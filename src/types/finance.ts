@@ -112,6 +112,7 @@ export interface GaapDiffItem {
 export interface TaxDeadlineItem {
   id: string;
   month: number; // 1..12
+  recurringMonthly?: boolean;
   dayLabel: string;
   category: 'IVA' | 'IRES_IRAP' | 'WHT_PAYROLL' | 'BILANCIO_AIFA' | 'TP_BOOKS';
   title: BilingualText;
@@ -186,6 +187,36 @@ export interface SavedNote {
 
 export type GeminiConnectionMode = 'direct' | 'gas' | 'external';
 
+export type LearningEventType =
+  | 'login'
+  | 'lesson_complete'
+  | 'lesson_uncomplete'
+  | 'quiz_answer'
+  | 'close_task'
+  | 'anomaly_solved'
+  | 'note_saved'
+  | 'note_deleted'
+  | 'progress_reset'
+  | 'manual_sync';
+
+export interface LearningActivityEvent {
+  id: string;
+  timestamp: string;
+  type: LearningEventType;
+  detail: string;
+  device: string;
+  completionPct: number;
+}
+
+export type SyncStateCode = 'unconfigured' | 'idle' | 'syncing' | 'synced' | 'pending' | 'error';
+
+export interface SyncRuntimeStatus {
+  code: SyncStateCode;
+  message: string;
+  lastSyncedAt?: string;
+  pendingCount: number;
+}
+
 export interface GeminiSettings {
   mode: GeminiConnectionMode;
   apiKey: string;
@@ -196,6 +227,7 @@ export interface GeminiSettings {
   gasUrl: string;
   gasToken: string;
   profileKey: string;
+  autoSyncEnabled?: boolean;
 }
 
 export interface UserState {
@@ -208,5 +240,8 @@ export interface UserState {
   theme: ThemeMode;
   languageMode: LanguageMode;
   geminiSettings: GeminiSettings;
+  authPin?: string;
+  activityLog?: LearningActivityEvent[];
+  updatedAt?: string;
   lastSyncedAt?: string;
 }

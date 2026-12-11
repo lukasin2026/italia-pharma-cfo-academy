@@ -51,9 +51,11 @@ export function OverviewDashboard({
     (userState.checkedCloseTasks.length / Math.max(1, CLOSE_CHECKLIST_TASKS.length)) * 100
   );
 
-  // Pick next relevant Italian deadline based on current month
+  // Pick next relevant non-recurring Italian deadline based on current month
   const upcomingDeadline =
-    TAX_CALENDAR_ITEMS.find((d) => d.month >= CURRENT_MONTH) || TAX_CALENDAR_ITEMS[0];
+    TAX_CALENDAR_ITEMS.find((d) => !d.recurringMonthly && d.month >= CURRENT_MONTH) ||
+    TAX_CALENDAR_ITEMS.find((d) => !d.recurringMonthly) ||
+    TAX_CALENDAR_ITEMS[0];
 
   const nextUnreadLesson =
     allLessons.find((l) => !userState.completedLessonIds.includes(l.id)) || allLessons[0];
@@ -157,12 +159,20 @@ export function OverviewDashboard({
 
         <div
           className="card"
+          role="button"
+          tabIndex={0}
           style={{
             padding: 16,
             borderLeft: '4px solid var(--accent-warn)',
             cursor: 'pointer',
           }}
           onClick={() => onOpenWorkbench('calendar')}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              onOpenWorkbench('calendar');
+            }
+          }}
         >
           <div style={{ fontSize: 12, color: 'var(--accent-warn)', fontWeight: 700 }}>
             近期重点税期提醒 / Prossima Scadenza
