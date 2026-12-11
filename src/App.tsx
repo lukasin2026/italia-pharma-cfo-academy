@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AppShell } from './components/AppShell';
 import { CurriculumView } from './components/CurriculumView';
 import { GeminiTutorDrawer } from './components/GeminiTutorDrawer';
+import type { PendingTutorPrompt } from './components/GeminiTutorDrawer';
 import { LoginGate } from './components/LoginGate';
 import { OverviewDashboard } from './components/OverviewDashboard';
 import { ScenarioSimulator } from './components/ScenarioSimulator';
@@ -132,6 +133,7 @@ export function App() {
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab>('gemini');
   const [tutorDraft, setTutorDraft] = useState<string>('');
+  const [pendingTutorPrompt, setPendingTutorPrompt] = useState<PendingTutorPrompt | null>(null);
   const [syncStatus, setSyncStatus] = useState<SyncRuntimeStatus>(() =>
     buildInitialSyncStatus(bootstrap.initialUserState)
   );
@@ -467,6 +469,7 @@ export function App() {
 
   const handleAskGemini = useCallback((question: string) => {
     setTutorDraft(question);
+    setPendingTutorPrompt({ id: Date.now(), text: question });
     setTutorOpen(true);
   }, []);
 
@@ -667,6 +670,8 @@ export function App() {
             onOpenSettings={() => handleOpenSettings('gemini')}
             draft={tutorDraft}
             onDraftChange={setTutorDraft}
+            pendingPrompt={pendingTutorPrompt}
+            onConsumePendingPrompt={() => setPendingTutorPrompt(null)}
           />
         }
       >

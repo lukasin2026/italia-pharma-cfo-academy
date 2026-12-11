@@ -30,6 +30,7 @@ export function SafeMarkdown({ content }: { content: string }) {
   const lines = content.split(/\r?\n/);
   const elements: ReactNode[] = [];
   let listItems: { ordered: boolean; text: string }[] = [];
+  let quoteLines: string[] = [];
   let keyCounter = 0;
 
   const flushList = () => {
@@ -46,10 +47,52 @@ export function SafeMarkdown({ content }: { content: string }) {
     listItems = [];
   };
 
+  const flushQuote = () => {
+    if (quoteLines.length === 0) return;
+    const paragraphs: string[] = [];
+    let current: string[] = [];
+    for (const qLine of quoteLines) {
+      if (!qLine) {
+        if (current.length > 0) {
+          paragraphs.push(current.join(' '));
+          current = [];
+        }
+      } else {
+        current.push(qLine);
+      }
+    }
+    if (current.length > 0) {
+      paragraphs.push(current.join(' '));
+    }
+    elements.push(
+      <blockquote key={`quote-${keyCounter++}`} className="md-quote">
+        {paragraphs.length === 0
+          ? ''
+          : paragraphs.map((p, idx) => <p key={idx}>{renderInline(p)}</p>)}
+      </blockquote>
+    );
+    quoteLines = [];
+  };
+
   for (const rawLine of lines) {
     const line = rawLine.trim();
+
+    if (line.startsWith('>')) {
+      flushList();
+      quoteLines.push(line.replace(/^>\s?/, '').trim());
+      continue;
+    }
+
+    flushQuote();
+
     if (!line) {
       flushList();
+      continue;
+    }
+
+    if (/^[-*_]{3,}$/.test(line)) {
+      flushList();
+      elements.push(<hr key={`hr-${keyCounter++}`} className="md-hr" />);
       continue;
     }
 
@@ -83,6 +126,7 @@ export function SafeMarkdown({ content }: { content: string }) {
     elements.push(<p key={`p-${keyCounter++}`}>{renderInline(line)}</p>);
   }
 
+  flushQuote();
   flushList();
 
   return <div className="md-body">{elements}</div>;

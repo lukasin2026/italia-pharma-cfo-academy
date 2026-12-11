@@ -17,6 +17,18 @@ export const GEMINI_MODEL_OPTIONS = [
   },
 ];
 
+export function resolveEffectiveGeminiMode(
+  settings: GeminiSettings
+): 'direct' | 'gas' | 'unconfigured' {
+  if (settings.mode === 'gas' && settings.gasUrl.trim()) {
+    return 'gas';
+  }
+  if (settings.apiKey.trim()) {
+    return 'direct';
+  }
+  return 'unconfigured';
+}
+
 export function resolveModelId(settings: GeminiSettings): string {
   const custom = (settings.customModel || '').trim().replace(/^models\//, '');
   if (custom) return custom;
@@ -161,10 +173,17 @@ export async function askGemini(
   userMessage: string,
   options?: AskGeminiOptions
 ): Promise<string> {
+  const effectiveMode = resolveEffectiveGeminiMode(settings);
+  if (effectiveMode === 'unconfigured') {
+    throw new Error(
+      '尚未填入 Gemini API Key。请点击导师面板右上角设置图标填入免费 Key，即可在对话框内直接实时问答。'
+    );
+  }
+
   const model = resolveModelId(settings);
   const timeoutMs = options?.timeoutMs ?? 45000;
 
-  if (settings.mode === 'gas') {
+  if (effectiveMode === 'gas') {
     if (!settings.gasUrl.trim()) {
       throw new Error('当前处于 GAS 代理模式，请先在设置中填写 Google Apps Script Web App URL。');
     }
@@ -180,6 +199,7 @@ export async function askGemini(
     try {
       const res = await fetch(settings.gasUrl.trim(), {
         method: 'POST',
+        redirect: 'follow',
         headers: { 'Content-Type': 'text/plain;charset=utf-8' },
         signal: gasController.signal,
         body: JSON.stringify({
@@ -192,7 +212,11 @@ export async function askGemini(
           message: userMessage,
         }),
       });
-      const data = (await res.json()) as {
+      const rawText = await res.text();
+      if (!rawText.trim().startsWith('{')) {
+        throw new Error('GAS 代理未返回 JSON，请确认 Web App 访问权限已设为“所有人 / Anyone”。');
+      }
+      const data = JSON.parse(rawText) as {
         ok?: boolean;
         answer?: string;
         error?: string;
@@ -224,7 +248,7 @@ export async function askGemini(
   const key = settings.apiKey.trim();
   if (!key) {
     throw new Error(
-      '尚未填入 Gemini API Key。请点击右上角“设置”输入 Key，或直接使用“免 Key 跳转 Gemini 网页版”。'
+      '尚未填入 Gemini API Key。请点击右上角“设置”输入 Key 即可在对话框内直接回答。'
     );
   }
 
