@@ -274,6 +274,29 @@ export function SettingsModal({
                     当前生效模型：<code className="mono">{resolveModelId(geminiSettings)}</code>
                   </div>
                 </div>
+
+                <div style={{ marginTop: 10 }}>
+                  <label
+                    htmlFor="select-thinking-level"
+                    style={{ fontSize: 12.5, fontWeight: 700, display: 'block', marginBottom: 4 }}
+                  >
+                    思考深度（仅对 Gemini 4 系列模型生效）
+                  </label>
+                  <select
+                    id="select-thinking-level"
+                    className="select"
+                    value={geminiSettings.thinkingLevel || 'LOW'}
+                    onChange={(e) =>
+                      onUpdateSettings({
+                        thinkingLevel: e.target.value as GeminiSettings['thinkingLevel'],
+                      })
+                    }
+                  >
+                    <option value="LOW">LOW · 极速响应（推荐，日常问答秒级出字）</option>
+                    <option value="MEDIUM">MEDIUM · 均衡推演（适合复杂税法分析）</option>
+                    <option value="HIGH">HIGH · 深度推演（耗时较长）</option>
+                  </select>
+                </div>
               </div>
 
               {geminiSettings.mode !== 'external' && (

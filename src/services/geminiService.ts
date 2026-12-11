@@ -124,49 +124,113 @@ function buildNormalizedContents(history: GeminiMessage[], userMessage: string) 
   }));
 }
 
+export interface AskGeminiOptions {
+  onChunk?: (accumulatedText: string) => void;
+  signal?: AbortSignal;
+  timeoutMs?: number;
+}
+
+interface GeminiStreamPayload {
+  promptFeedback?: { blockReason?: string };
+  candidates?: {
+    finishReason?: string;
+    content?: { parts?: { text?: string; thought?: boolean }[] };
+  }[];
+  usageMetadata?: { thoughtsTokenCount?: number; candidatesTokenCount?: number };
+  error?: { message?: string; status?: string };
+}
+
+function parseErrorPayloadMessage(rawText: string): string {
+  try {
+    const parsed = JSON.parse(rawText) as
+      | { error?: { message?: string } }
+      | { error?: { message?: string } }[];
+    if (Array.isArray(parsed)) {
+      return parsed[0]?.error?.message || rawText;
+    }
+    return parsed?.error?.message || rawText;
+  } catch {
+    return rawText;
+  }
+}
+
 export async function askGemini(
   settings: GeminiSettings,
   systemPrompt: string,
   history: GeminiMessage[],
-  userMessage: string
+  userMessage: string,
+  options?: AskGeminiOptions
 ): Promise<string> {
   const model = resolveModelId(settings);
+  const timeoutMs = options?.timeoutMs ?? 45000;
 
   if (settings.mode === 'gas') {
     if (!settings.gasUrl.trim()) {
       throw new Error('当前处于 GAS 代理模式，请先在设置中填写 Google Apps Script Web App URL。');
     }
-    const res = await fetch(settings.gasUrl.trim(), {
-      method: 'POST',
-      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify({
-        action: 'ask_gemini',
-        token: settings.gasToken.trim(),
-        model,
-        systemPrompt,
-        history: history.slice(-10).map((m) => ({ role: m.role, text: m.text })),
-        message: userMessage,
-      }),
-    });
-    const data = (await res.json()) as { ok?: boolean; answer?: string; error?: string; status?: number };
-    if (!res.ok || !data.ok) {
-      throw new Error(
-        data.status
-          ? mapGeminiHttpError(data.status, data.error || '')
-          : data.error || 'GAS 代理请求失败'
-      );
+    const gasController = new AbortController();
+    let timedOut = false;
+    const gasTimer = window.setTimeout(() => {
+      timedOut = true;
+      gasController.abort();
+    }, timeoutMs);
+    const onExtAbort = () => gasController.abort();
+    options?.signal?.addEventListener('abort', onExtAbort, { once: true });
+
+    try {
+      const res = await fetch(settings.gasUrl.trim(), {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        signal: gasController.signal,
+        body: JSON.stringify({
+          action: 'ask_gemini',
+          token: settings.gasToken.trim(),
+          model,
+          thinkingLevel: settings.thinkingLevel || 'LOW',
+          systemPrompt,
+          history: history.slice(-10).map((m) => ({ role: m.role, text: m.text })),
+          message: userMessage,
+        }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        answer?: string;
+        error?: string;
+        status?: number;
+      };
+      if (!res.ok || !data.ok) {
+        throw new Error(
+          data.status
+            ? mapGeminiHttpError(data.status, data.error || '')
+            : data.error || 'GAS 代理请求失败'
+        );
+      }
+      return data.answer || '（Gemini 未返回有效内容）';
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        throw new Error(
+          timedOut
+            ? `GAS 代理响应超时（超过 ${Math.round(timeoutMs / 1000)} 秒），请重试或切回直连模式。`
+            : '已停止本次生成。'
+        );
+      }
+      throw err;
+    } finally {
+      window.clearTimeout(gasTimer);
+      options?.signal?.removeEventListener('abort', onExtAbort);
     }
-    return data.answer || '（Gemini 未返回有效内容）';
   }
 
   const key = settings.apiKey.trim();
   if (!key) {
-    throw new Error('尚未填入 Gemini API Key。请点击右上角“设置”输入 Key，或直接使用“免 Key 跳转 Gemini 网页版”。');
+    throw new Error(
+      '尚未填入 Gemini API Key。请点击右上角“设置”输入 Key，或直接使用“免 Key 跳转 Gemini 网页版”。'
+    );
   }
 
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
     model
-  )}:generateContent?key=${encodeURIComponent(key)}`;
+  )}:streamGenerateContent?alt=sse&key=${encodeURIComponent(key)}`;
 
   const contents = buildNormalizedContents(history, userMessage);
 
@@ -174,7 +238,7 @@ export async function askGemini(
     systemInstruction: { parts: { text: string }[] };
     contents: { role: 'user' | 'model'; parts: { text: string }[] }[];
     generationConfig?: {
-      thinkingConfig?: { thinkingLevel: 'LOW' | 'MEDIUM' | 'HIGH' | 'XHIGH' };
+      thinkingConfig?: { thinkingLevel: 'LOW' | 'MEDIUM' | 'HIGH' };
     };
   } = {
     systemInstruction: {
@@ -183,57 +247,163 @@ export async function askGemini(
     contents,
   };
 
-  // Gemini 4 defaults to HIGH thinking; MEDIUM avoids latency spikes and avoids hitting token caps
   if (/^gemini-4-/i.test(model)) {
     requestBody.generationConfig = {
-      thinkingConfig: { thinkingLevel: 'MEDIUM' },
+      thinkingConfig: { thinkingLevel: settings.thinkingLevel || 'LOW' },
     };
   }
 
-  const response = await fetch(endpoint, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(requestBody),
-  });
+  const internalController = new AbortController();
+  let timedOut = false;
+  let userAborted = Boolean(options?.signal?.aborted);
+  let inactivityTimer = window.setTimeout(() => {
+    timedOut = true;
+    internalController.abort();
+  }, timeoutMs);
 
-  const payload = (await response.json()) as {
-    promptFeedback?: { blockReason?: string };
-    candidates?: {
-      finishReason?: string;
-      content?: { parts?: { text?: string; thought?: boolean }[] };
-    }[];
-    usageMetadata?: { thoughtsTokenCount?: number; candidatesTokenCount?: number };
-    error?: { message?: string; status?: string };
+  const resetInactivityTimer = () => {
+    window.clearTimeout(inactivityTimer);
+    inactivityTimer = window.setTimeout(() => {
+      timedOut = true;
+      internalController.abort();
+    }, timeoutMs);
   };
 
-  if (!response.ok) {
-    throw new Error(mapGeminiHttpError(response.status, payload.error?.message || ''));
+  const handleExternalAbort = () => {
+    userAborted = true;
+    internalController.abort();
+  };
+
+  if (options?.signal) {
+    if (options.signal.aborted) {
+      throw new Error('已停止本次生成。');
+    }
+    options.signal.addEventListener('abort', handleExternalAbort, { once: true });
   }
 
-  const candidate = payload.candidates?.[0];
-  const text = (candidate?.content?.parts || [])
-    .filter((part) => !part.thought && typeof part.text === 'string')
-    .map((part) => part.text || '')
-    .join('\n')
-    .trim();
+  let accumulated = '';
+  let lastFinishReason: string | undefined;
+  let lastBlockReason: string | undefined;
+  let lastThoughts: number | undefined;
 
-  if (!text) {
-    const finishReason = candidate?.finishReason;
-    const blockReason = payload.promptFeedback?.blockReason;
-    const thoughts = payload.usageMetadata?.thoughtsTokenCount;
-    if (blockReason) {
-      throw new Error(`请求被安全策略拦截 (${blockReason})，请调整问题表述后重试。`);
+  const consumePayload = (payload: GeminiStreamPayload) => {
+    if (payload.promptFeedback?.blockReason) {
+      lastBlockReason = payload.promptFeedback.blockReason;
     }
-    if (finishReason === 'MAX_TOKENS') {
+    if (payload.usageMetadata?.thoughtsTokenCount !== undefined) {
+      lastThoughts = payload.usageMetadata.thoughtsTokenCount;
+    }
+    const candidate = payload.candidates?.[0];
+    if (candidate?.finishReason) {
+      lastFinishReason = candidate.finishReason;
+    }
+    const delta = (candidate?.content?.parts || [])
+      .filter((part) => !part.thought && typeof part.text === 'string')
+      .map((part) => part.text || '')
+      .join('');
+    if (delta) {
+      accumulated += delta;
+      options?.onChunk?.(accumulated);
+    }
+  };
+
+  try {
+    const response = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: internalController.signal,
+      body: JSON.stringify(requestBody),
+    });
+
+    if (!response.ok) {
+      const errText = await response.text();
+      throw new Error(mapGeminiHttpError(response.status, parseErrorPayloadMessage(errText)));
+    }
+
+    if (!response.body) {
+      const text = await response.text();
+      const parsed = JSON.parse(text) as GeminiStreamPayload | GeminiStreamPayload[];
+      const items = Array.isArray(parsed) ? parsed : [parsed];
+      items.forEach(consumePayload);
+    } else {
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder('utf-8');
+      let buffer = '';
+
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        resetInactivityTimer();
+        buffer += decoder.decode(value, { stream: true });
+
+        let newlineIdx = buffer.indexOf('\n');
+        while (newlineIdx !== -1) {
+          const line = buffer.slice(0, newlineIdx).trim();
+          buffer = buffer.slice(newlineIdx + 1);
+          if (line.startsWith('data:')) {
+            const jsonStr = line.slice(5).trim();
+            if (jsonStr && jsonStr !== '[DONE]') {
+              try {
+                consumePayload(JSON.parse(jsonStr) as GeminiStreamPayload);
+              } catch {
+                // Ignore incomplete/malformed heartbeat frames
+              }
+            }
+          }
+          newlineIdx = buffer.indexOf('\n');
+        }
+      }
+
+      const trailing = buffer.trim();
+      if (trailing.startsWith('data:')) {
+        const jsonStr = trailing.slice(5).trim();
+        if (jsonStr && jsonStr !== '[DONE]') {
+          try {
+            consumePayload(JSON.parse(jsonStr) as GeminiStreamPayload);
+          } catch {
+            // Ignore trailing incomplete chunk
+          }
+        }
+      }
+    }
+
+    const finalResult = accumulated.trim();
+    if (!finalResult) {
+      if (lastBlockReason) {
+        throw new Error(`请求被安全策略拦截 (${lastBlockReason})，请调整问题表述后重试。`);
+      }
+      if (lastFinishReason === 'MAX_TOKENS') {
+        throw new Error(
+          `模型推理耗尽了输出配额 (MAX_TOKENS${lastThoughts ? `，思考消耗 ${lastThoughts} tokens` : ''})，请切换至 gemini-3.8-flash 或 gemini-3.5-flash-lite 重试。`
+        );
+      }
       throw new Error(
-        `模型推理耗尽了输出配额 (MAX_TOKENS${thoughts ? `，思考消耗 ${thoughts} tokens` : ''})，请精简问题或切换至 gemini-3.8-flash / gemini-3.5-flash-lite 重试。`
+        `Gemini 返回了空内容 (状态: ${lastFinishReason || 'NO_CANDIDATE'})，请点击重试或切换至 gemini-3.8-flash。`
       );
     }
-    throw new Error(
-      `Gemini 返回了空内容 (状态: ${finishReason || 'NO_CANDIDATE'})，请重试或切换模型。`
-    );
+    return finalResult;
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      if (userAborted) {
+        if (accumulated.trim()) {
+          return `${accumulated.trim()}\n\n*(已手动停止生成)*`;
+        }
+        throw new Error('已停止本次生成。');
+      }
+      if (timedOut) {
+        if (accumulated.trim()) {
+          return `${accumulated.trim()}\n\n*(流式输出超时截断)*`;
+        }
+        throw new Error(
+          `请求超时（超过 ${Math.round(timeoutMs / 1000)} 秒未收到模型响应）。可在“设置”中确认思考深度为 LOW，或切换至 gemini-3.8-flash / gemini-3.5-flash-lite。`
+        );
+      }
+    }
+    throw err;
+  } finally {
+    window.clearTimeout(inactivityTimer);
+    options?.signal?.removeEventListener('abort', handleExternalAbort);
   }
-  return text;
 }
 
 export async function testGeminiConnection(settings: GeminiSettings): Promise<string> {
@@ -241,8 +411,10 @@ export async function testGeminiConnection(settings: GeminiSettings): Promise<st
     settings,
     'You are a helpful test assistant. Reply with one brief bilingual confirmation line in Chinese and Italian.',
     [],
-    '请回复“连接成功 / Connessione riuscita”并确认你已就绪。'
+    '请回复“连接成功 / Connessione riuscita”并确认你已就绪。',
+    { timeoutMs: 25000 }
   );
   return reply;
 }
+
 

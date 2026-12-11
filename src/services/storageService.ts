@@ -13,6 +13,7 @@ export const DEFAULT_GEMINI_SETTINGS: GeminiSettings = {
   apiKey: '',
   model: 'gemini-4-hydrogen',
   customModel: '',
+  thinkingLevel: 'LOW',
   answerLang: 'bilingual',
   gasUrl: '',
   gasToken: '',
@@ -42,6 +43,13 @@ export function loadUserState(): UserState {
     };
     if (!ALLOWED_PRESET_MODELS.has(mergedGemini.model)) {
       mergedGemini.model = 'gemini-4-hydrogen';
+    }
+    if (
+      mergedGemini.thinkingLevel !== 'LOW' &&
+      mergedGemini.thinkingLevel !== 'MEDIUM' &&
+      mergedGemini.thinkingLevel !== 'HIGH'
+    ) {
+      mergedGemini.thinkingLevel = 'LOW';
     }
     return {
       ...DEFAULT_USER_STATE,

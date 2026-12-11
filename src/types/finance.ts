@@ -191,6 +191,7 @@ export interface GeminiSettings {
   apiKey: string;
   model: string;
   customModel: string;
+  thinkingLevel?: 'LOW' | 'MEDIUM' | 'HIGH';
   answerLang: 'bilingual' | 'zh' | 'it';
   gasUrl: string;
   gasToken: string;

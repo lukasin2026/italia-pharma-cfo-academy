@@ -146,8 +146,9 @@ function doPost(e) {
         contents: contents,
       };
       if (/^gemini-4-/i.test(model)) {
+        const tl = String(req.thinkingLevel || 'LOW').toUpperCase();
         body.generationConfig = {
-          thinkingConfig: { thinkingLevel: 'MEDIUM' },
+          thinkingConfig: { thinkingLevel: tl === 'HIGH' || tl === 'MEDIUM' ? tl : 'LOW' },
         };
       }
       if (req.systemPrompt) {

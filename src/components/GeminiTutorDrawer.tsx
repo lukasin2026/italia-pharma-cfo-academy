@@ -7,6 +7,7 @@ import {
   Settings,
   ShieldAlert,
   Sparkles,
+  Square,
   Trash2,
   X,
 } from 'lucide-react';
@@ -54,22 +55,43 @@ export function GeminiTutorDrawer({
   onDraftChange,
 }: GeminiTutorDrawerProps) {
   const [loading, setLoading] = useState(false);
+  const [streamingText, setStreamingText] = useState('');
+  const [elapsedSec, setElapsedSec] = useState(0);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [savedId, setSavedId] = useState<string | null>(null);
   const [copiedJump, setCopiedJump] = useState(false);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     if (scrollRef.current) {
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
     }
-  }, [history, loading]);
+  }, [history, loading, streamingText]);
+
+  useEffect(() => {
+    if (!loading) return;
+    const timer = window.setInterval(() => {
+      setElapsedSec((prev) => prev + 1);
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [loading]);
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+    };
+  }, []);
 
   if (!open) return null;
 
   const hasDirectOrGas =
     (settings.mode === 'direct' && Boolean(settings.apiKey.trim())) ||
     (settings.mode === 'gas' && Boolean(settings.gasUrl.trim()));
+
+  const handleStop = () => {
+    abortRef.current?.abort();
+  };
 
   const handleSend = async (promptOverride?: string) => {
     const question = (promptOverride ?? draft).trim();
@@ -81,6 +103,11 @@ export function GeminiTutorDrawer({
     }
 
     setErrorMsg(null);
+    setStreamingText('');
+    setElapsedSec(0);
+    const controller = new AbortController();
+    abortRef.current = controller;
+
     const userMsg: GeminiMessage = {
       id: `u-${Date.now()}`,
       role: 'user',
@@ -99,7 +126,11 @@ export function GeminiTutorDrawer({
         contextDetail,
         settings.answerLang
       );
-      const replyText = await askGemini(settings, systemPrompt, history, question);
+      const replyText = await askGemini(settings, systemPrompt, history, question, {
+        onChunk: (partial) => setStreamingText(partial),
+        signal: controller.signal,
+        timeoutMs: 45000,
+      });
       const modelMsg: GeminiMessage = {
         id: `m-${Date.now() + 1}`,
         role: 'model',
@@ -111,6 +142,8 @@ export function GeminiTutorDrawer({
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : '调用 Gemini 出现异常');
     } finally {
+      abortRef.current = null;
+      setStreamingText('');
       setLoading(false);
     }
   };
@@ -356,15 +389,70 @@ export function GeminiTutorDrawer({
           })}
 
           {loading && (
-            <div className="card-subtle" style={{ padding: '10px 12px', fontSize: 13, color: 'var(--ink-secondary)' }}>
-              Gemini 正在结合意大利 OIC / TUIR / SAP 0L-Z1 架构推演回答…
+            <div
+              className="card-subtle"
+              style={{
+                padding: '11px 13px',
+                fontSize: 13.5,
+                border: '1px solid var(--border-strong)',
+              }}
+            >
+              {streamingText ? (
+                <SafeMarkdown content={streamingText} />
+              ) : (
+                <div style={{ color: 'var(--ink-secondary)', fontSize: 13 }}>
+                  Gemini 正在结合意大利 OIC / TUIR / SAP 0L-Z1 架构思考（已等待{' '}
+                  <span className="mono">{elapsedSec}s</span>）…
+                </div>
+              )}
+
+              <div
+                style={{
+                  marginTop: 8,
+                  paddingTop: 6,
+                  borderTop: '1px solid var(--border-hairline)',
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  fontSize: 11.5,
+                  color: 'var(--ink-muted)',
+                }}
+              >
+                <span>
+                  {streamingText
+                    ? `正在实时输出（${elapsedSec}s）…`
+                    : '如等待较久，可点右侧停止并在设置中切至 gemini-3.8-flash'}
+                </span>
+                <button
+                  type="button"
+                  id="btn-tutor-stop"
+                  className="btn btn-sm"
+                  style={{ color: 'var(--accent-debit)', borderColor: 'var(--accent-debit)' }}
+                  onClick={handleStop}
+                >
+                  <Square size={12} />
+                  <span>停止生成</span>
+                </button>
+              </div>
             </div>
           )}
 
           {errorMsg && (
             <div className="callout callout-warn" style={{ fontSize: 12.5 }}>
-              <strong>提示：</strong>
-              {errorMsg}
+              <div>
+                <strong>提示：</strong>
+                {errorMsg}
+              </div>
+              <div style={{ marginTop: 8 }}>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={onOpenSettings}
+                >
+                  <Settings size={12} />
+                  <span>去设置切换模型 / 思考深度</span>
+                </button>
+              </div>
             </div>
           )}
         </div>
@@ -413,16 +501,28 @@ export function GeminiTutorDrawer({
               <span>免 Key 去 Gemini 网页版</span>
             </button>
 
-            <button
-              type="button"
-              id="btn-tutor-send"
-              className="btn btn-sm btn-primary"
-              disabled={loading || (!draft.trim() && hasDirectOrGas)}
-              onClick={() => void handleSend()}
-            >
-              <Send size={13} />
-              <span>{hasDirectOrGas ? '发送提问' : '打包跳转提问'}</span>
-            </button>
+            {loading ? (
+              <button
+                type="button"
+                className="btn btn-sm"
+                style={{ color: 'var(--accent-debit)', borderColor: 'var(--accent-debit)' }}
+                onClick={handleStop}
+              >
+                <Square size={12} />
+                <span>停止 ({elapsedSec}s)</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                id="btn-tutor-send"
+                className="btn btn-sm btn-primary"
+                disabled={!draft.trim() && hasDirectOrGas}
+                onClick={() => void handleSend()}
+              >
+                <Send size={13} />
+                <span>{hasDirectOrGas ? '发送提问' : '打包跳转提问'}</span>
+              </button>
+            )}
           </div>
         </div>
       </aside>
